@@ -1,5 +1,6 @@
 #include "StrArray.hpp"
 #include "lib.hpp"
+#include "logger.hpp"
 #include "macros.hpp"
 #include "ModLoader.hpp"
 #include "toml.hpp"
@@ -27,6 +28,9 @@
 constexpr uint32_t ARM64_NOP = 0xD503201F;
 
 typedef std::unordered_map<int, std::string> StrByIdMap;
+
+// Fired for every SE name the game resolves (see StrArray.hpp).
+extern "C" { void (*g_seNameSnoop)(int src, int id, const char *name) = nullptr; }
 
 static StrByIdMap strMap;
 static StrByIdMap moduleStrMap;
@@ -209,25 +213,33 @@ HOOK_DEFINE_INLINE(CallCustomizeNameHook) {
 
 HOOK_DEFINE_INLINE(CallBtnSeNameHook) {
     static void Callback(exl::hook::nx64::InlineCtx* ctx) {
-        ctx->X[0] = reinterpret_cast<uint64_t>(getBtnSeNameImp(ctx->X[0], ctx->X[8]));
+        const char* nm = getBtnSeNameImp(ctx->X[0], (int)ctx->X[8]);
+        if (g_seNameSnoop != nullptr) g_seNameSnoop(0, (int)ctx->X[8], nm);
+        ctx->X[0] = reinterpret_cast<uint64_t>(nm);
     }
 };
 
 HOOK_DEFINE_INLINE(CallChainSlideNameHook) {
     static void Callback(exl::hook::nx64::InlineCtx* ctx) {
-        ctx->X[0] = reinterpret_cast<uint64_t>(getChainSlideSeNameImp(ctx->X[0], ctx->X[8]));
+        const char* nm = getChainSlideSeNameImp(ctx->X[0], (int)ctx->X[8]);
+        if (g_seNameSnoop != nullptr) g_seNameSnoop(2, (int)ctx->X[8], nm);
+        ctx->X[0] = reinterpret_cast<uint64_t>(nm);
     }
 };
 
 HOOK_DEFINE_INLINE(CallSliderTouchSeNameHook) {
     static void Callback(exl::hook::nx64::InlineCtx* ctx) {
-        ctx->X[0] = reinterpret_cast<uint64_t>(getSliderTouchSeNameImp(ctx->X[0], ctx->X[8]));
+        const char* nm = getSliderTouchSeNameImp(ctx->X[0], (int)ctx->X[8]);
+        if (g_seNameSnoop != nullptr) g_seNameSnoop(3, (int)ctx->X[8], nm);
+        ctx->X[0] = reinterpret_cast<uint64_t>(nm);
     }
 };
 
 HOOK_DEFINE_INLINE(CallSlideSeNameHook) {
     static void Callback(exl::hook::nx64::InlineCtx* ctx) {
-        ctx->X[0] = reinterpret_cast<uint64_t>(getSlideSeNameImp(ctx->X[0], ctx->X[8]));
+        const char* nm = getSlideSeNameImp(ctx->X[0], (int)ctx->X[8]);
+        if (g_seNameSnoop != nullptr) g_seNameSnoop(1, (int)ctx->X[8], nm);
+        ctx->X[0] = reinterpret_cast<uint64_t>(nm);
     }
 };
 
@@ -239,6 +251,44 @@ inline void ReplaceWithNopAndHook(uintptr_t addr) {
 }
 
 namespace StrArray {
+    const char *seNameById (int kind, int seId) {
+        StrByIdMap *m = &btnSeStrMap;
+        switch (kind) {
+            case 1: m = &slideSeStrMap;        break;
+            case 2: m = &chainSlideSeStrMap;   break;
+            case 3: m = &sliderTouchSeStrMap;  break;
+            default: break;
+        }
+        auto it = m->find (seId);
+        return (it != m->end ()) ? it->second.c_str () : nullptr;
+    }
+
+    const char *btnSeNameById (int btnSeId) {
+        auto it = btnSeStrMap.find (btnSeId);
+        return (it != btnSeStrMap.end ()) ? it->second.c_str () : nullptr;
+    }
+
+    const char *engineStr (int strId) {
+        // Global 0x4d280dc8 holds the engine's own `char *` table (built by its
+        // loader at 0x15d490); ids are dense from 0.  Two reads, no call.
+        if (strId < 0 || strId > 0x4000) return nullptr;
+        const uintptr_t base = exl::util::GetMainModuleInfo().m_Total.m_Start;
+        const char **table = *(const char ***)(base + 0x4d280dc8ULL);
+        if (table == nullptr) return nullptr;
+        static int logged = 0;
+        if (logged < 2) {
+            logged++;
+            /* WriteLog ("[STR] engine table=%p str[%d]='%s'\n", (const void *)table, strId,
+                      table[strId] != nullptr ? table[strId] : "-") */;
+        }
+        return table[strId];
+    }
+
+    const char *strById (int strId) {
+        auto it = strMap.find (strId);
+        return (it != strMap.end ()) ? it->second.c_str () : nullptr;
+    }
+
     void init() {
         LoadStrArrayHook::InstallAtOffset(ADDR_LOAD_STR_ARRAY);
         GetStrHook::InstallAtOffset(ADDR_GET_STR);

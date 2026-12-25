@@ -349,6 +349,11 @@ HOOK_DEFINE_TRAMPOLINE(CommandLineArgsHook) {
         if (config && Config::ssaaMode == "on") {
             *(uint32_t*)(config + 0x28) = 1; // Native -aa flag
         }
+
+        // Enable FT UI
+        if (config && Config::enableFtUi) {
+            *(uint32_t*)(config + 0x83) = 1; // Native -ui_ps4 flag
+        }
     }
 };
 

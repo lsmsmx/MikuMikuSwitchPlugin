@@ -16,7 +16,12 @@ namespace exl::patch {
         inline void InitPatcherImpl() {
             auto& mod = util::GetMainModuleInfo();
             auto start = mod.m_Total.m_Start;
-            auto size = mod.m_Rodata.GetEnd() - start;
+            /* Cover the whole module, not just up to the end of .rodata.
+             * Some patches land in .data/.bss (e.g. the song-select sort
+             * table at 0xca3db0 in the DIVA main); a write through an alias
+             * that stops at m_Rodata.GetEnd() faults on hardware (SIGSEGV
+             * just past the mapping) -- that is what killed boot. */
+            auto size = mod.m_Total.GetEnd() - start;
             util::ConstructAt(s_Storage, start, size);
         }
     };

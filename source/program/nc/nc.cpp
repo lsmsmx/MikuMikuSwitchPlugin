@@ -17,10 +17,12 @@
 namespace nc {
     void init() {
 
-        if (Config::enableNewClassics) {
-            pvsel::init();
-            results::init();
-        }
+        // Install the pvsel/result hooks unconditionally: they branch on
+        // Config::enableFtUi themselves (PS4 vs Switch), and song search / jump
+        // must keep working even when New Classics is off. NC-only behaviour is
+        // gated inside the hooks, not by skipping their install.
+        pvsel::init();
+        results::init();
 
         game::init();
         input::init();

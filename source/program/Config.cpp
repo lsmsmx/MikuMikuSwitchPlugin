@@ -13,11 +13,14 @@
 bool Config::enableMods = true;
 bool Config::enableDebug = false;
 bool Config::enableImGUI = true;
+std::string Config::screenshotFormat = "png";
+int Config::screenshotJpegQuality = 92;
 std::string Config::modsDirectoryPath = "";
 std::vector<std::string> Config::priorityPaths;
 
 // Feature Master Toggles
 bool Config::enableNewClassics = true;
+int Config::ftTheme = -1;
 
 // Gameplay
 std::string Config::challengeTimeMode = "default";
@@ -25,10 +28,14 @@ bool Config::removeWatermarks = true;
 bool Config::disableHandScaling = false;
 bool Config::disableLyrics = false;
 bool Config::forceJapanese = false;
-bool Config::forceFtUI = false;
 bool Config::ExPatch = true;
+bool Config::restoreCutSongs = true;
 bool Config::skipAdv = false;
 bool Config::enableTouch = false;
+bool Config::enableMotion = false;
+int Config::skinId = 0;
+bool Config::randomSkin = false;
+bool Config::aftPvGameUi = false;
 bool Config::enableKeyboard = false;
 int Config::bgmBoost = 0;
 int Config::btnBoost = 0;
@@ -101,13 +108,14 @@ uint32_t Config::refractH = 512;
 bool Config::enableFtUi = false;
 
 static void SaveConfig(const std::string& path) {
-    std::string tomlContent = "# =========================================================\n";
+    std::string tomlContent = "# =============================================\n";
     tomlContent += "# MikuMikuSwitchPlugin - Global Configuration\n";
     tomlContent += "# Author: lsmsmx\n";
-    tomlContent += "# =========================================================\n\n";
+    tomlContent += "# =============================================\n\n";
     tomlContent += "mods = " + std::string(Config::enableMods ? "true" : "false") +"\n";
     tomlContent += "debug = " + std::string(Config::enableDebug ? "true" : "false") + "\n";
     tomlContent += "imgui = " + std::string(Config::enableImGUI ? "true" : "false") +"\n\n";
+
     tomlContent += "# Priority list (Top is highest priority).\n";
     tomlContent += "# New mods found on SD are automatically appended here.\n";
     tomlContent += "priority = [\n";
@@ -117,11 +125,28 @@ static void SaveConfig(const std::string& path) {
     }
     tomlContent += "]\n\n";
 
+    tomlContent += "# Screenshot file format: \"bmp\", \"png\" or \"jpg\"\n";
+    tomlContent += "screenshot_format = \"" + Config::screenshotFormat + "\"\n";
+    tomlContent += "# JPEG quality (1..100; use PNG for lossless)\n";
+    tomlContent += "screenshot_jpeg_quality = " + std::to_string(Config::screenshotJpegQuality) + "\n\n";
+
+    tomlContent += "[ui]\n";
+    tomlContent += "# FT UI master toggle (Aseets required)\n";
+    tomlContent += "ft_ui = " + std::string(Config::enableFtUi ? "true" : "false") + "\n";
+    tomlContent += "# FT Style in-game (0 = FT, 1 = FS, 2 = CT)\n";
+    tomlContent += "theme = " + std::to_string(Config::ftTheme) + "\n";
+    tomlContent += "# Force the AFT UI for the pvgame layers so no FS/CT style plays (AFT asset port required)\n";
+    tomlContent += "aft_pvgame_ui = " + std::string(Config::aftPvGameUi ? "true" : "false") + "\n";
+    tomlContent += "# AFT UI skin id: 1-738 or \"?\" to pick a random skin each song (0 = off)\n";
+    tomlContent += "skin_id = " + (Config::randomSkin ? std::string("\"?\"") : std::to_string(Config::skinId)) + "\n\n";
+
     tomlContent += "[gameplay]\n";
     tomlContent += "# Master toggle for New Classics mod features\n";
     tomlContent += "new_classics = " + std::string(Config::enableNewClassics ? "true" : "false") + "\n";
     tomlContent += "# ExPatch (unlocks Extreme charts by default)\n";
     tomlContent += "ExPatch = " + std::string(Config::ExPatch ? "true" : "false") + "\n";
+    tomlContent += "# Restore Cut Songs - Saturation (extra files required)\n";
+    tomlContent += "restoreCutSongs = " + std::string(Config::restoreCutSongs ? "true" : "false") + "\n";
     tomlContent += "# Challenge Time mode: \"enabled\" (force all difficulties), \"disabled\" (completely off), \"default\" (vanilla)\n";
     tomlContent += "challenge_time = \"" + Config::challengeTimeMode + "\"\n";
     tomlContent += "# Skip all SEGA logos and intros srtaight to title screen\n";
@@ -134,10 +159,10 @@ static void SaveConfig(const std::string& path) {
     tomlContent += "disable_lyrics = " + std::string(Config::disableLyrics ? "true" : "false") + "\n";
     tomlContent += "# Forces Japanese region/language mode\n";
     tomlContent += "force_japanese = " + std::string(Config::forceJapanese ? "true" : "false") + "\n";
-    tomlContent += "# PS4 FTUI forced leftovers\n";
-    tomlContent += "force_ft_ui = " + std::string(Config::forceFtUI ? "true" : "false") + "\n";
     tomlContent += "# Touch-to-Sliders SUPPORT (two sticks all directions imitation with touchscreen)\n";
     tomlContent += "enable_touch = " + std::string(Config::enableTouch ? "true" : "false") + "\n";
+    tomlContent += "# Motion sensor SUPPORT (tilt -> sliders, impulse -> flicks)\n";
+    tomlContent += "enable_motion = " + std::string(Config::enableMotion ? "true" : "false") + "\n";
     tomlContent += "# USB KEYBOARD SUPPORT\n";
     tomlContent += "# Notes / D-Pad: W, A, S, D / Arrows\n";
     tomlContent += "# Arcade Buttons: I, J, K, L\n";
@@ -257,15 +282,16 @@ static void SaveConfig(const std::string& path) {
     tomlContent += "#   - Hold L3 + R3 + ZL        : Toggle BSS RAM Overlay\n";
     tomlContent += "#   - Hold L3 + R3 + ZR        : Toggle Resolution Scaler & Post Processing Overlay\n";
     tomlContent += "#   - Hold L3 + R3 + '+'       : Toggle FPS Counter Overlay\n";
+    tomlContent += "#   - Hold R3 + '-'            : Native Screenshot\n";
     tomlContent += "#   - L3 (in RAM Overlay)      : Rescan RAM\n";
     tomlContent += "#   - F10                      : Toggle Keyboard Overlay\n";
     tomlContent += "#   - ZL in cstm menu          : Toggle New Classics Options window\n";
     tomlContent += "#   - ZR in pv_sel menu        : Toggle Autoplay\n";
-    tomlContent += "#   - ZR x2 in pv_sel menu     : Toggle NoMovie mode\n";
+    tomlContent += "#   - ZR x2 in pv_sel menu     : ToggleMovie mode\n";
     tomlContent += "#   - L3+ZR in pv_sel menu     : Toggle 2D mode\n";
     tomlContent += "#   - '-' after choosing song  : Toggle Randomizer, control with X and ZL/ZR\n";
     tomlContent += "#   - Touch in pv_sel menu     : Jump to specific song\n";
-    tomlContent += "#   - '+' in nsw_menu          : Open MMSP Help Window\n";
+    tomlContent += "#   - '+'                      : Open MMSP Help Window\n";
     tomlContent += "# [ FREECAM ]\n";
     tomlContent += "#   - L + R + Minus            : Toggle Freecam\n";
     tomlContent += "#   - D-Pad                    : Move Forward / Back / Left / Right\n";
@@ -283,10 +309,7 @@ static void SaveConfig(const std::string& path) {
     tomlContent += "#   - Click L3                 : Toggle Engine Mouse (LStick+Y: Move, ZL/ZR: Clicks)\n";
     tomlContent += "#   - Hold R3 + D-Pad Up/Down  : Select Debug Scene (Press A to load)\n\n";
 
-    tomlContent += "[leftover]\n";
-    tomlContent += "# Master toggle for FT UI (its dead so dont enable it)\n";
-    tomlContent += "ft_ui = " + std::string(Config::enableFtUi ? "true" : "false") + "\n";
-
+    
     nn::fs::DeleteFile(path.c_str());
     nn::fs::CreateFile(path.c_str(), tomlContent.length());
 
@@ -295,6 +318,10 @@ static void SaveConfig(const std::string& path) {
         nn::fs::WriteFile(h, 0, tomlContent.c_str(), tomlContent.length(), nn::fs::WriteOption::CreateOption(nn::fs::WriteOptionFlag_Flush));
         nn::fs::CloseFile(h);
     }
+}
+
+void Config::save() {
+    SaveConfig("ExlSD:/MikuMikuSwitchPlugin/config.toml");
 }
 
 bool Config::init() {
@@ -317,6 +344,10 @@ bool Config::init() {
             enableMods = config["mods"].value_or(true);
             enableImGUI = config["imgui"].value_or(true);
             enableDebug = config["debug"].value_or(false);
+            screenshotFormat = config["screenshot_format"].value_or("png");
+            screenshotJpegQuality = config["screenshot_jpeg_quality"].value_or(92);
+            if (screenshotJpegQuality < 1) screenshotJpegQuality = 1;
+            if (screenshotJpegQuality > 100) screenshotJpegQuality = 100;
 
             if (enableMods) {
                 if (auto pArr = config["priority"].as_array()) {
@@ -336,10 +367,23 @@ bool Config::init() {
             disableHandScaling = config["gameplay"]["disable_hand_scaling"].value_or(false);
             disableLyrics = config["gameplay"]["disable_lyrics"].value_or(false);
             forceJapanese = config["gameplay"]["force_japanese"].value_or(false);
-            forceFtUI = config["gameplay"]["force_ft_ui"].value_or(false);
             ExPatch = config["gameplay"]["ExPatch"].value_or(true);
+            restoreCutSongs = config["gameplay"]["restoreCutSongs"].value_or(true);
             skipAdv = config["gameplay"]["skipAdv"].value_or(false);
             enableTouch = config["gameplay"]["enable_touch"].value_or(false);
+            enableMotion = config["gameplay"]["enable_motion"].value_or(false);
+            // skin_id is either a number (0 = off) or "?" for a random skin each boot.
+            {
+                auto skinNode = config["ui"]["skin_id"];
+                if (skinNode.is_string() && skinNode.value_or(std::string("")) == "?") {
+                    randomSkin = true;
+                    skinId = 0;
+                } else {
+                    randomSkin = false;
+                    skinId = skinNode.value_or(config["gameplay"]["skin_id"].value_or(0));
+                }
+            }
+            aftPvGameUi = config["ui"]["aft_pvgame_ui"].value_or(false);
             enableKeyboard = config["gameplay"]["enable_keyboard"].value_or(false);
             bgmBoost = config["gameplay"]["bgmBoost"].value_or(0);
             btnBoost = config["gameplay"]["btnBoost"].value_or(0);
@@ -356,6 +400,9 @@ bool Config::init() {
             antiAliasing = config["graphics"]["anti_aliasing"].value_or("fxaa");
             enableSss = config["graphics"]["enable_sss"].value_or(false);
             cstmMenuFtStyle = config["graphics"]["cstm_menu_ft_style"].value_or(false);
+            // Style for the boot/title screen, which is built before the game
+            // has read the player's saved display style (see mod_ft.cpp).
+            ftTheme = (int)config["ui"]["theme"].value_or(config["theme"].value_or(-1));
             ssaaMode = config["graphics"]["ssaa_mode"].value_or("off");
             exposure = (float)config["graphics"]["exposure"].value_or(-1.0f);
             gamma = (float)config["graphics"]["gamma"].value_or(-1.0f);
@@ -407,7 +454,7 @@ bool Config::init() {
             refractW = (uint32_t)config["graphics"]["advanced"]["refract_w"].value_or(1024);
             refractH = (uint32_t)config["graphics"]["advanced"]["refract_h"].value_or(512);
 
-            enableFtUi = config["leftover"]["ft_ui"].value_or(false);
+            enableFtUi = config["ui"]["ft_ui"].value_or(config["leftover"]["ft_ui"].value_or(false));
         }
     }
 

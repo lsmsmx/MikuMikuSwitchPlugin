@@ -6,6 +6,7 @@
 #include "../../Sound.hpp"
 #include "pv_sel.hpp"
 #include "logger.hpp"
+#include "../../Config.hpp"
 
 #include "../../overlays/Hints.hpp"
 #include "../../overlays/SongQuickJump.hpp"
@@ -177,6 +178,9 @@ static void CalculateAllSongCountSafe(PVSelectorSwitch* sel)
 HOOK_DEFINE_TRAMPOLINE(PVSelectorSwitchCreateSortedPVListHook) {
     static bool Callback(PVSelectorSwitch* sel) {
         bool ret = Orig(sel);
+        // NC off: leave the game's own list untouched (only search/render stay).
+        if (!Config::enableNewClassics)
+            return ret;
         if (!ret || IsPlaylistMode())
             return ret;
 
@@ -222,13 +226,13 @@ HOOK_DEFINE_TRAMPOLINE(PVSelectorSwitchInitHook) {
         SongQuickJump::SetPvSelActive(false);
 
         static bool assets_cached = false;
-        if (!assets_cached) {
+        if (Config::enableNewClassics && !assets_cached) {
             pvsel::RequestAssetsLoad();
             assets_cached = true;
         }
         state.nc_song_entry.reset();
         state.nc_chart_entry.reset();
-        if (!pvsel::gs_win && !IsPlaylistMode()) {
+        if (Config::enableNewClassics && !pvsel::gs_win && !IsPlaylistMode()) {
             pvsel::gs_win = std::make_unique<pvsel::GSWindow>();
             pvsel::gs_win->SetPreferredStyle(nc::GetSharedData().pv_sel_selected_style);
         }
@@ -239,7 +243,7 @@ HOOK_DEFINE_TRAMPOLINE(PVSelectorSwitchInitHook) {
 HOOK_DEFINE_TRAMPOLINE(PVSelectorSwitchCtrlHook) {
     static bool Callback(PVSelectorSwitch* sel) {
         if (sel->state == 0) {
-            if (!pvsel::CheckAssetsLoaded()) {
+            if (Config::enableNewClassics && !pvsel::CheckAssetsLoaded()) {
                 Hints::SetPvSelActive(false);
                 Hints::SetSongConfirmActive(false);
                 SongQuickJump::SetPvSelActive(false);

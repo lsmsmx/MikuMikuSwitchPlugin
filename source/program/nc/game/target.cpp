@@ -4,6 +4,7 @@
 #include "sound_effects.hpp"
 #include "logger.hpp"
 #include "hit_state.hpp"
+#include "../../Config.hpp"
 
 static void PatchCommonKiseki(PvGameTarget* target);
 static void UpdateLongNoteKiseki(PVGameArcade* data, TargetStateEx* ex, float dt);
@@ -75,8 +76,40 @@ static int32_t GetMelodyIconStyle()
 	return *reinterpret_cast<const int32_t*>(game_info_ptr + 0x20);
 }
 
+// Live button-icon PRESET: GPI(0xc6330)+0x28 (0..8). Only meaningful in the PS4
+// (enableFtUi) build -- there the presets are remapped to 4..8 and the engine
+// itself indexes its icon-name table by this value, NOT by the "melody icon
+// style" at *(0xcdf5c0)+0x20 (that one only drives the engine's NSW scale
+// checks). In NSW mode we leave the original style-based behaviour untouched.
+static int32_t GetButtonPreset()
+{
+	uintptr_t base = exl::util::GetMainModuleInfo().m_Total.m_Start;
+	using GetGpiFn = uint8_t *(*)();
+	uint8_t *gpi = ((GetGpiFn)(base + 0x000c6330))();
+	return gpi ? *reinterpret_cast<const int32_t *>(gpi + 0x28) : -1;
+}
+
+// Row of ArrowSpriteLookup to use. PS4: presets 0..3 -> NS W rows 5..8, presets
+// 4..8 -> PS rows 0..4 (verified from the in-song log: preset 4 = "T S X O" must
+// use row 0 = no arrows). Non-PS4: the original style value.
+static int32_t GetIconRow()
+{
+	if (!Config::enableFtUi) return GetMelodyIconStyle();
+	const int32_t p = GetButtonPreset();
+	if (p < 0 || p > 8) return GetMelodyIconStyle();
+	return (p < 4) ? (p + 5) : (p - 4);
+}
+
 static int32_t GetMelodyIconPlatform()
 {
+	if (Config::enableFtUi)
+	{
+		const int32_t p = GetButtonPreset();
+		if (p >= 0 && p <= 3) return 1;   // NSW presets -> nsw_ prefix
+		return 0;                          // PS presets
+	}
+
+	// Original (NSW build) behaviour.
 	switch (GetMelodyIconStyle())
 	{
 	case 5:
@@ -160,6 +193,15 @@ static bool CheckNoteUsesArrowSprite(int32_t index, int32_t type)
 	return false;
 }
 
+// DIAGNOSTIC ONLY (bounded): the live button-icon preset GPI(0xc6330)+0x28.
+static int32_t GetBtnPresetDbg()
+{
+	uintptr_t base = exl::util::GetMainModuleInfo().m_Total.m_Start;
+	using GetGpiFn = uint8_t *(*)();
+	uint8_t *gpi = ((GetGpiFn)(base + 0x000c6330))();
+	return gpi ? *reinterpret_cast<const int32_t *>(gpi + 0x28) : -1;
+}
+
 static std::string GetNoteLayerName(int32_t type, int32_t kind)
 {
 	std::string kind_name = kind == 1 ? "button_" : "target_";
@@ -192,11 +234,23 @@ static std::string GetNoteLayerName(int32_t type, int32_t kind)
 		base_name = ButtonBaseNames[type - TargetType_TriangleRush];
 		prefix = PlatformPrefixes[GetMelodyIconPlatform()];
 
-		if (CheckNoteUsesArrowSprite(GetMelodyIconStyle(), type))
+		if (CheckNoteUsesArrowSprite(GetIconRow(), type))
 			suffix = "_01";
 	}
 
-	return prefix + kind_name + base_name + suffix;
+	std::string name = prefix + kind_name + base_name + suffix;
+
+	// DIAGNOSTIC (bounded): dump the values the icon choice is based on, so the
+	// PS4 and NSW runs can be compared (button notes only, first 24 lines).
+	static int s_noteLogN = 0;
+	if (type >= TargetType_TriangleRush && type <= TargetType_SquareLong && s_noteLogN < 24)
+	{
+		s_noteLogN++;
+		/* WriteLog("[NOTE] preset=%d style=%d type=%d kind=%d -> %s\n",
+			(int)GetBtnPresetDbg(), (int)GetMelodyIconStyle(), (int)type, (int)kind, name.c_str()) */;
+	}
+
+	return name;
 }
 
 HOOK_DEFINE_TRAMPOLINE(CreateTargetAetLayersHook) {
@@ -694,7 +748,11 @@ static void DrawLongNoteKiseki(TargetStateEx* ex)
 
 static uint32_t GetBalloonSpriteId(const TargetStateEx* ex)
 {
-	if (CheckNoteUsesArrowSprite(GetMelodyIconStyle(), ex->target_type))
+	// Same source as the long-note / layer path above: the live button-config
+	// preset (GPI+0x28, via GetIconRow), NOT the raw "melody icon style".  Using
+	// the style here made the rush/balloon button ignore the chosen preset and
+	// always draw the style's arrows/buttons.
+	if (CheckNoteUsesArrowSprite(GetIconRow(), ex->target_type))
 		return ArrowSpriteIDs[GetMelodyIconPlatform()][GetTargetButtonKind(ex->target_type)];
 	return ButtonSpriteIDs[GetMelodyIconPlatform()][GetTargetButtonKind(ex->target_type)];
 }

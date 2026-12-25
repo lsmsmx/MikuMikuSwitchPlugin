@@ -5,6 +5,7 @@
 #include "hid.hpp"
 #include "Config.hpp"
 #include "TouchSlider.hpp"
+#include "MotionSlider.hpp"
 #include "DebugMode.hpp"
 #include "ImGui.hpp"
 #include "imgui/imgui.h"
@@ -199,6 +200,10 @@ namespace keyboard {
 
         if (Config::enableTouch || DebugMode::g_DebugModeEnabled || ImGui::g_isMenuOpen) {
             TouchSlider::Update(state);
+        }
+
+        if (Config::enableMotion) {
+            MotionSlider::Update(state);
         }
     }
 

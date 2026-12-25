@@ -6,12 +6,11 @@
 
 #include "logger.hpp"
 #include "nc/diva_nc.hpp"
+#include <atomic>
 #include <cstring>
 #include <cstdio>
 #include <string>
 #include <unordered_map>
-
-#define ADDR_PARSE_DSC_FUNC 0x00181580
 
 namespace Mode2DNoMV {
 
@@ -51,8 +50,8 @@ namespace Mode2DNoMV {
 
     static int32_t s_currentPvId      = -1;
     static int32_t s_fallbackSpriteId = -1;
-    static bool    s_is2DActiveNow     = false;
-    static bool    s_wasInGameplay     = false;
+    static bool    s_is2DActiveNow    = false;
+    static bool    s_wasInGameplay    = false;
 
     // State structures for safe 3D stage field restoration
     struct SavedDiff {
@@ -60,14 +59,25 @@ namespace Mode2DNoMV {
         uintptr_t end;
         uintptr_t cap;
     };
+    struct RawStdString {
+        uint8_t bytes[24];
+    };
     static std::unordered_map<uintptr_t, SavedDiff> s_savedDiffs;
-    static std::unordered_map<uint8_t*, std::string> s_savedFieldNames;
+    static std::unordered_map<uint8_t*, RawStdString> s_savedFieldNames;
+    static std::atomic_flag s_stateLock = ATOMIC_FLAG_INIT;
 
-    static char      s_origObjFolder[16] = {0};
-    static uint32_t  s_origGpuInsn1      = 0;
-    static uint32_t  s_origGpuInsn2      = 0;
-    static uint32_t  s_origGpuInsn3      = 0;
-    static bool      s_isCached          = false;
+    static inline void LockState() {
+        while (s_stateLock.test_and_set(std::memory_order_acquire)) {}
+    }
+    static inline void UnlockState() {
+        s_stateLock.clear(std::memory_order_release);
+    }
+
+    static char      s_origObjFolder[9] = {0}; // "rom/obj/" (9 bytes incl. '\0')
+    static uint32_t  s_origGpuInsn1     = 0;
+    static uint32_t  s_origGpuInsn2     = 0;
+    static uint32_t  s_origGpuInsn3     = 0;
+    static bool      s_isCached         = false;
 
     static uint8_t s_dummyFields[0x220 * 2] = {0};
 
@@ -98,7 +108,7 @@ namespace Mode2DNoMV {
         if (s_isCached) return;
         uintptr_t base = exl::util::GetMainModuleInfo().m_Total.m_Start;
 
-        std::memcpy(s_origObjFolder, reinterpret_cast<void*>(base + ADDR_OBJ_FOLDER), 12);
+        std::memcpy(s_origObjFolder, reinterpret_cast<void*>(base + ADDR_OBJ_FOLDER), sizeof(s_origObjFolder));
         s_origGpuInsn1 = *reinterpret_cast<uint32_t*>(base + ADDR_GPU_PASS_1);
         s_origGpuInsn2 = *reinterpret_cast<uint32_t*>(base + ADDR_GPU_PASS_2);
         s_origGpuInsn3 = *reinterpret_cast<uint32_t*>(base + ADDR_GPU_PASS_3);
@@ -111,7 +121,7 @@ namespace Mode2DNoMV {
 
         if (enable) {
             if (s_is2DActiveNow) return;
-            const char dummy_folder[] = "rom/no_obj/";
+            const char dummy_folder[9] = "rom/noo/"; // exact 9 bytes, matches "rom/obj/"
             for (size_t i = 0; i < sizeof(dummy_folder); i++) {
                 exl::patch::CodePatcher(ADDR_OBJ_FOLDER + i).Write<uint8_t>(dummy_folder[i]);
             }
@@ -120,8 +130,9 @@ namespace Mode2DNoMV {
             exl::patch::CodePatcher(ADDR_GPU_PASS_3).Write<uint32_t>(0x2A1F03E8);
             s_is2DActiveNow = true;
         } else {
+            if (!s_is2DActiveNow) return;
             // Restore original rom/obj/ folder string and GPU instructions
-            for (size_t i = 0; i < 12; i++) {
+            for (size_t i = 0; i < sizeof(s_origObjFolder); i++) {
                 exl::patch::CodePatcher(ADDR_OBJ_FOLDER + i).Write<uint8_t>(s_origObjFolder[i]);
             }
             exl::patch::CodePatcher(ADDR_GPU_PASS_1).Write<uint32_t>(s_origGpuInsn1);
@@ -134,11 +145,10 @@ namespace Mode2DNoMV {
     void RestoreOriginalFields() {
         SetDynamicPatches(false);
 
-        // 1. Restore original 3D stage field names in pv_db
-        for (const auto& [ptr, orig_name] : s_savedFieldNames) {
-            int len = static_cast<int>(orig_name.length());
-            ptr[0] = static_cast<uint8_t>(len << 1);
-            std::memcpy(ptr + 1, orig_name.c_str(), len + 1);
+        LockState();
+        // 1. Restore exact raw 24-byte std::string headers in pv_db (safe for SSO & long heap strings)
+        for (const auto& [ptr, saved] : s_savedFieldNames) {
+            std::memcpy(ptr, saved.bytes, sizeof(saved.bytes));
         }
         s_savedFieldNames.clear();
 
@@ -149,6 +159,7 @@ namespace Mode2DNoMV {
             *reinterpret_cast<uintptr_t*>(diff_ptr + 0x1a0) = saved.cap;
         }
         s_savedDiffs.clear();
+        UnlockState();
     }
 
     // =========================================================================
@@ -186,6 +197,7 @@ namespace Mode2DNoMV {
 
     // =========================================================================
     // SAFE DSC SCRIPT CLEANUP FOR 2D MODE
+    // Called from dsc.cpp after MergeDscs() / CompileDsc() (clean FT format).
     // =========================================================================
     void CleanDscPostProcess(PVGamePvData* pv_data) {
         if (!pv_data) return;
@@ -196,10 +208,7 @@ namespace Mode2DNoMV {
             if (op == 0) break; // END
 
             const auto* info = dsc::GetOpcodeInfo(op);
-            if (!info || info->length < 0) {
-                pos++;
-                continue;
-            }
+            if (!info || info->length < 0) break;
             int32_t len = info->length;
 
             // =========================================================================
@@ -279,7 +288,6 @@ namespace Mode2DNoMV {
                     case 60: // CHARA_HEIGHT_ADJUST
                     case 62: // CHARA_POS_ADJUST
                     case 72: // CHARA_COLOR
-                        // Zero out offset and color parameters without corrupting chara_id
                         for (int k = 2; k <= len && (pos + k < 45000); k++) {
                             pv_data->script_buffer[pos + k] = 0;
                         }
@@ -392,7 +400,7 @@ namespace Mode2DNoMV {
             int32_t op = pv_data->script_buffer[pos];
             if (op == 0) break;
             const auto* info = dsc::GetOpcodeInfo(op);
-            if (!info || info->length < 0) { pos++; continue; }
+            if (!info || info->length < 0) break;
 
             if (op == 19 || op == 4) is3D = true;
 
@@ -407,6 +415,9 @@ namespace Mode2DNoMV {
 
         if (ShouldApply2D()) {
             CleanDscPostProcess(pv_data);
+        } else {
+            // If EarlyCapturePvIdHook enabled 2D patches before ProcessDsc saw is3D == true, revert them
+            RestoreOriginalFields();
         }
     }
 
@@ -482,9 +493,11 @@ namespace Mode2DNoMV {
             uintptr_t end   = *reinterpret_cast<uintptr_t*>(diff_ptr + 0x198);
             uintptr_t cap   = *reinterpret_cast<uintptr_t*>(diff_ptr + 0x1a0);
 
+            LockState();
             if (s_savedDiffs.find(diff_ptr) == s_savedDiffs.end()) {
                 s_savedDiffs[diff_ptr] = { begin, end, cap };
             }
+            UnlockState();
 
             int32_t pv_id = (s_currentPvId > 0) ? s_currentPvId : game::GetGlobalPvID();
             std::memset(s_dummyFields, 0, sizeof(s_dummyFields));
@@ -493,6 +506,7 @@ namespace Mode2DNoMV {
             int len = (pv_id < 1000)
                 ? std::snprintf(set_buf, sizeof(set_buf), "SPR_SEL_PV%03d", pv_id)
                 : std::snprintf(set_buf, sizeof(set_buf), "SPR_SEL_PV%d", pv_id);
+            if (len < 0 || len > 22) len = 22;
 
             for (int k = 0; k < 2; k++) {
                 uint8_t* f = s_dummyFields + (k * 0x220);
@@ -522,15 +536,20 @@ namespace Mode2DNoMV {
             int len = (pv_id < 1000)
                 ? std::snprintf(expected_set, sizeof(expected_set), "SPR_SEL_PV%03d", pv_id)
                 : std::snprintf(expected_set, sizeof(expected_set), "SPR_SEL_PV%d", pv_id);
+            if (len <= 0 || len > 22) return;
 
             const char* current_name = ((str_raw[0] & 1) == 0)
                 ? reinterpret_cast<const char*>(str_raw + 1)
                 : *reinterpret_cast<const char**>(str_raw + 16);
 
             if (current_name && current_name[0] != '\0' && std::strcmp(current_name, expected_set) != 0) {
+                LockState();
                 if (s_savedFieldNames.find(str_raw) == s_savedFieldNames.end()) {
-                    s_savedFieldNames[str_raw] = std::string(current_name);
+                    RawStdString raw{};
+                    std::memcpy(raw.bytes, str_raw, sizeof(raw.bytes));
+                    s_savedFieldNames[str_raw] = raw;
                 }
+                UnlockState();
                 str_raw[0] = static_cast<uint8_t>(len << 1);
                 std::memcpy(str_raw + 1, expected_set, len + 1);
             }
@@ -573,16 +592,6 @@ namespace Mode2DNoMV {
         }
     };
 
-    HOOK_DEFINE_TRAMPOLINE(ParseDscHook) {
-        static bool Callback(PVGamePvData* pv_data, void* file_data) {
-            bool res = Orig(pv_data, file_data);
-            if (pv_data != nullptr) {
-               ProcessDsc(pv_data);
-            }
-            return res;
-        }
-    };
-
     void init() {
         g_force2D = Config::no3D;
         g_noMovie = Config::noMV;
@@ -592,13 +601,7 @@ namespace Mode2DNoMV {
         // Revert 2D patches upon returning to menu
         FrameUpdateHook::InstallAtOffset(ADDR_GET_INPUT_STATE_FUNC);
 
-        // Movie blocking: hooks moved to UsmSupport::init() (same offsets) so a
-        // single trampoline owns 0x00439FD0 / 0x0043A310.
-
-        // DSC parser
-        ParseDscHook::InstallAtOffset(ADDR_PARSE_DSC_FUNC);
-
-        // 3D suppression hooks
+        // 3D suppression hooks (ProcessDsc is called from dsc.cpp after MergeDscs)
         EarlyCapturePvIdHook::InstallAtOffset(ADDR_INLINE_CAPTURE_PVID);
         SkipDisp2dInlineHook::InstallAtOffset(ADDR_INLINE_DISP2D_CHECK);
         SkipMotionAndChrmotHook::InstallAtOffset(ADDR_INLINE_MOTION_CHECK);

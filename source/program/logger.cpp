@@ -10,17 +10,22 @@ static bool s_LogFileReady = false;
 static int64_t s_CurrentFileOffset = 0;
 
 // Recursion guard.  A log call can itself trigger a log call (e.g. from inside
-// nn::fs); that is strictly a same-thread condition, so this stays thread_local
-// and is checked *before* the lock below.
+// nn::fs); nested lines are queued here and written by the outermost call once
+// the fs is idle again.  Dropping them was silently losing exactly the lines
+// that sit next to the crash ("serve: parse=...", "writing container",
+// "mkv: header flushed ..."), which made the end of the log point at the wrong
+// syscall.
 //
-// Nested lines are no longer dropped: they are queued here and written by the
-// outermost call once the fs is idle again.  Dropping them was silently losing
-// exactly the lines that sit next to the crash ("serve: parse=...", "writing
-// container", "mkv: header flushed ..."), which made the end of the log point
-// at the wrong syscall.
-static thread_local bool s_InsideLog = false;
-static thread_local char s_Pending[2048];
-static thread_local size_t s_PendingLen = 0;
+// NOT thread_local: this module has no TLS segment, so any thread_local access
+// compiles to a call to __aarch64_read_tp, which the game does not export -- its
+// PLT slot stays 0, the call jumps to address 0 and the whole process dies
+// (SIGSEGV at pc=0 on whichever thread logged first).  These are plain globals;
+// they are only ever touched while LogMutex (a recursive mutex) is held, so the
+// holder is single-threaded by construction.  The recursive mutex lets a nested
+// call on the *same* thread re-enter, which is what the guard below detects.
+static bool s_InsideLog = false;
+static char s_Pending[2048];
+static size_t s_PendingLen = 0;
 
 // Serializes the file state above.
 //
@@ -34,8 +39,10 @@ static thread_local size_t s_PendingLen = 0;
 //
 // Function-local static (rather than a file-scope one) so it cannot be used
 // before its constructor has run -- WriteLog is reachable very early.
-static std::mutex& LogMutex() {
-    static std::mutex m;
+// Recursive so a nested WriteLog on the same thread (from inside nn::fs) can
+// re-enter and queue itself instead of deadlocking.
+static std::recursive_mutex& LogMutex() {
+    static std::recursive_mutex m;
     return m;
 }
 
@@ -57,7 +64,7 @@ static void InitLoggerOnceLocked() {
 // Takes the lock, writes one already-formatted line.  Deliberately does not
 // call WriteLog, so nothing in here can recurse into the guard.
 static void EmitLocked(const char* data, int len) {
-    std::lock_guard<std::mutex> lock(LogMutex());
+    std::lock_guard<std::recursive_mutex> lock(LogMutex());
     InitLoggerOnceLocked();
     if (!s_LogFileReady) return;
 
@@ -86,6 +93,11 @@ void WriteLog(const char* format, ...) {
     // vsnprintf returns the length it *would* have written; clamp so we never
     // hand the fs a length larger than the buffer.
     if (len > (int)sizeof(logBuffer) - 1) len = (int)sizeof(logBuffer) - 1;
+
+    // Only the lock holder ever touches the guard/pending buffer, so these can
+    // be plain globals even though several threads log.  EmitLocked re-locks
+    // (recursive), so a nested call on this same thread reaches the guard below.
+    std::lock_guard<std::recursive_mutex> lock(LogMutex());
 
     if (s_InsideLog) {
         if (s_PendingLen + (size_t)len <= sizeof(s_Pending)) {

@@ -28,12 +28,16 @@
 #include "Dimming.hpp"
 #include "UsmSupport.hpp"
 #include "TheaterRestoration.hpp"
+#include "PvLyric.hpp"
+#include "MotionSlider.hpp"
+#include "GamSkin.hpp"
+#include "Screenshot.hpp"
 #include "OpdMakerFix.hpp"
 #include "overlays/SongQuickJump.hpp"
 #include "overlays/VolumeOverlay.hpp"
 #include "overlays/SaveBackup.hpp"
 
-//#include "ft_ui/ft_ui.hpp"
+#include "ft_ui/ft_ui.hpp"
 #include "nc/nc.hpp"
 #include "nc/save_data.hpp"
 #include "shared_nc_ft/shared_hooks.hpp"
@@ -61,6 +65,7 @@ HOOK_DEFINE_TRAMPOLINE(MainHook) {
 
         Config::init();
         ModLoader::init();
+        ft_ui::init();
         DebugMode::Init();
         ApplyCustomPatches();
         FTRestoration::init();
@@ -68,6 +73,8 @@ HOOK_DEFINE_TRAMPOLINE(MainHook) {
         InitFreeCam();
 
         nvn_hooks::InstallHooks(&MyOnPresent);
+        nvn_hooks::InstallAlwaysPresent(&Screenshot::OnPresent);
+        Screenshot::init();
         ImGui::Init();
 
         nc::init();
@@ -83,6 +90,9 @@ HOOK_DEFINE_TRAMPOLINE(MainHook) {
         MemoryHooks::Init();
 
         UsmSupport::init();
+        PvLyric::init();
+        MotionSlider::init();
+        GamSkin::init();
 
         Orig();
     }

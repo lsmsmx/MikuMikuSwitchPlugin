@@ -1,5 +1,6 @@
 #include "SongQuickJump.hpp"
 #include "VirtualKeyboard.hpp"
+#include "PluginHelpUi.hpp"
 #include "keyboard.hpp"
 #include "lib.hpp"
 #include "imgui/imgui.h"
@@ -20,7 +21,14 @@ namespace ImGui {
     extern bool g_imguiHasFocus;
 }
 
+// The game's generic dialog (help / confirm), from GenericDialogPlay.
+namespace genericDialog { bool IsUp(); }
+
 namespace SongQuickJump {
+
+// Geometry of the last drawn bar (FT-nudged), for anchors like the autoplay badge.
+static BarLayout s_barLayout = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+const BarLayout& GetBarLayout() { return s_barLayout; }
 
 static constexpr uintptr_t OFFSET_GLOBAL_PV_INFO      = 0x4d243e70;
 static constexpr uintptr_t ADDR_CHANGE_SORT_FILTER    = 0x883760;
@@ -36,11 +44,33 @@ struct SongEntry {
 };
 
 static std::vector<SongEntry> s_songDb;
+
+// Fixed table filled while pv_db is parsed. The watch footer reads the title on
+// its own thread, so it must not walk s_songDb while PvLoader is appending to it
+// (that crash happened on the loading screen, exactly when the db is rebuilt).
+static constexpr int kNameTableMax = 1024;
+static char s_nameTable[kNameTableMax][64];
+static volatile unsigned char s_nameReady[kNameTableMax];
 static bool s_isPvSelActive = false;
 static char s_inputBuf[256] = "";
 
 static void* s_selectorPtr  = nullptr;
 static int32_t s_targetPvId = -1;
+// 0 = Switch selector (PVSelectorSwitch), 1 = PS4 task (PVselPS4).
+static int     s_selectorKind = 0;
+
+// PS4 PVselPS4 field offsets (see nc/ui/pv_sel_ps4.cpp).
+static constexpr uintptr_t PS4_SORTED_LISTS    = 0x33A10;   // stride 0x18
+static constexpr uintptr_t PS4_CUR_PV_LIST     = 0x33D10;
+static constexpr uintptr_t PS4_CUR_SORT_IDX    = 0x33DD0;
+static constexpr uintptr_t PS4_PV_ID           = 0x33DDC;
+static constexpr uintptr_t PS4_SORT_MODE       = 0x33DE0;
+static constexpr uintptr_t PS4_SORT_INDICES    = 0x33DE4;
+static constexpr uintptr_t PS4_SORT_CHANGE_DIR = 0x33DF4;
+static constexpr uintptr_t PS4_DIFFICULTY      = 0x33DF8;
+static constexpr uintptr_t PS4_EDITION         = 0x33DFC;
+static constexpr uintptr_t ADDR_PS4_CREATE_SORTED_PV_LIST = 0x10dee0;
+static constexpr uintptr_t ADDR_PS4_CHANGE_SORT_FILTER    = 0x116cb0;
 
 static bool s_searchById    = false;
 
@@ -55,6 +85,11 @@ static std::string ToLowerAscii(const std::string& str) {
         }
     }
     return res;
+}
+
+const char* GetSongName(int32_t id) {
+    if (id < 0 || id >= kNameTableMax) return nullptr;
+    return s_nameReady[id] ? s_nameTable[id] : nullptr;
 }
 
 void ParsePvDbBuffer(const char* data, size_t length) {
@@ -122,14 +157,38 @@ void ParsePvDbBuffer(const char* data, size_t length) {
 
         if (key == ".song_name") {
             entry->name_jp = val;
+            if (id < kNameTableMax && !s_nameReady[id]) {
+                std::strncpy(s_nameTable[id], val.c_str(), sizeof(s_nameTable[id]) - 1);
+                s_nameTable[id][sizeof(s_nameTable[id]) - 1] = 0;
+                s_nameReady[id] = 1;
+            }
         } else if (key == ".song_name_en") {
             entry->name_en = val;
+            if (id < kNameTableMax) {
+                std::strncpy(s_nameTable[id], val.c_str(), sizeof(s_nameTable[id]) - 1);
+                s_nameTable[id][sizeof(s_nameTable[id]) - 1] = 0;
+                s_nameReady[id] = 1;
+            }
         }
     }
 }
 
 void SetPvSelActive(bool active, void* sel) {
     s_isPvSelActive = active;
+    s_selectorKind = 0;
+    s_selectorPtr = sel;
+    if (!active) {
+        VirtualKeyboard::Close();
+        s_selectorPtr = nullptr;
+        s_notFoundTimer = 0.0f;
+        s_notFoundAnim = 0.0f;
+        s_targetPvId = -1;
+    }
+}
+
+void SetPvSelActivePs4(bool active, void* sel) {
+    s_isPvSelActive = active;
+    s_selectorKind = 1;
     s_selectorPtr = sel;
     if (!active) {
         VirtualKeyboard::Close();
@@ -145,6 +204,10 @@ bool IsInCustomize() {
 }
 
 bool IsVisible() {
+    // Nothing of ours is drawn while the help window is open.
+    if (PluginHelpUi::IsOpen()) return false;
+    // ... nor while the game's own help/confirm dialog (GenericDialogPlay) is up.
+    if (genericDialog::IsUp()) return false;
     return s_isPvSelActive && !IsInCustomize();
 }
 
@@ -271,6 +334,49 @@ static void ProcessJumpLogic() {
     uintptr_t base = exl::util::GetMainModuleInfo().m_Total.m_Start;
     uintptr_t pv_info = base + OFFSET_GLOBAL_PV_INFO;
 
+    if (s_selectorPtr != nullptr && s_selectorKind == 1) {
+        // PS4 PVsel task: same recipe, PS4 field offsets and the PS4 entry
+        // points (our PVselPS4CreateSortedPVList hook does the per-style sort
+        // and the row-list refresh).
+        uintptr_t sel = reinterpret_cast<uintptr_t>(s_selectorPtr);
+
+        int32_t mode = *reinterpret_cast<int32_t*>(sel + PS4_SORT_MODE);
+        if (mode < 0 || mode > 3) mode = 1;
+
+        int32_t all_folder = 19;
+        switch (mode) {
+            case 0: all_folder = 10; break;
+            case 1: all_folder = 19; break;
+            case 2: all_folder = 6;  break;
+            case 3: all_folder = 5;  break;
+        }
+
+        *reinterpret_cast<int32_t*>(sel + PS4_DIFFICULTY) = 3;
+        *reinterpret_cast<int32_t*>(sel + PS4_EDITION)    = 0;
+
+        const int32_t list_idx = (8 * mode) + (2 * 3) + 0;
+        *reinterpret_cast<uintptr_t*>(sel + PS4_CUR_PV_LIST) =
+            sel + PS4_SORTED_LISTS + (list_idx * 0x18);
+
+        auto CreateSortedPVList =
+            reinterpret_cast<CreateSortedPVList_t>(base + ADDR_PS4_CREATE_SORTED_PV_LIST);
+        CreateSortedPVList(reinterpret_cast<void*>(sel));
+
+        *reinterpret_cast<int32_t*>(sel + PS4_PV_ID) = s_targetPvId;
+        *reinterpret_cast<int32_t*>(sel + PS4_SORT_INDICES + (mode * 4)) = all_folder;
+        *reinterpret_cast<uintptr_t*>(sel + PS4_CUR_SORT_IDX) =
+            sel + PS4_SORT_INDICES + (mode * 4);
+        *reinterpret_cast<int32_t*>(sel + PS4_SORT_CHANGE_DIR) = 1;
+
+        auto ChangeSortFilter =
+            reinterpret_cast<ChangeSortFilter_t>(base + ADDR_PS4_CHANGE_SORT_FILTER);
+        ChangeSortFilter(reinterpret_cast<void*>(sel), 0);
+
+        sound::PlaySoundEffectWrapped("se_ft_music_selector_sortfilter_change_01", 1.0f);
+        s_targetPvId = -1;
+        return;
+    }
+
     if (s_selectorPtr != nullptr) {
         uintptr_t sel = reinterpret_cast<uintptr_t>(s_selectorPtr);
 
@@ -339,8 +445,10 @@ void Draw() {
         s_notFoundAnim += (0.0f - s_notFoundAnim) * std::min(dt * 12.0f, 1.0f);
     }
 
-    const float posX = 800.0f * s;
-    const float posY = 44.0f * s;
+    float posX = 800.0f * s;
+    float posY = 44.0f * s;
+    // FT UI layout nudge (PVsel): 260 left, 42 up.
+    if (Config::enableFtUi) { posX -= 260.0f * s; posY -= 42.0f * s; }
     const float barW = 300.0f * s;
     const float barH = 34.0f * s;
 
@@ -396,10 +504,14 @@ void Draw() {
         ImFont* font = ImGui::GetFont();
         float badgeFontSize = font->FontSize * 1.15f;
 
-        const float topBtnX = posX;
-        const float topBtnY = posY - topTabH + 1.0f * s;
+        // With FT UI the ID/NAME button drops into the bar, immediately to the left
+        // of the KB button (same row) instead of sitting as a tab above it.
+        const float topBtnX = Config::enableFtUi ? (posX + 5.0f * s - topBtnW - 4.0f * s) : posX;
+        const float topBtnY = Config::enableFtUi ? (posY + 4.0f * s) : (posY - topTabH + 1.0f * s);
+        const float topBtnH = Config::enableFtUi ? (barH - 8.0f * s) : (topTabH + 1.0f * s);
         ImVec2 topMin(topBtnX, topBtnY);
-        ImVec2 topMax(topBtnX + topBtnW, posY + 1.0f * s);
+        ImVec2 topMax(topBtnX + topBtnW, topBtnY + topBtnH);
+        s_barLayout = { posX, posY, barW, barH, topBtnX, topBtnY, topBtnW, topBtnH };
         bool topHov = (io.MousePos.x >= topMin.x && io.MousePos.x <= topMax.x && io.MousePos.y >= topMin.y && io.MousePos.y <= topMax.y);
         if (topHov && ImGui::IsMouseClicked(0)) s_searchById = !s_searchById;
         draw->AddRectFilled(topMin, topMax, colBarBg, 6.0f * s, ImDrawFlags_RoundCornersAll);
@@ -407,7 +519,7 @@ void Draw() {
 
         const char* topLabel = s_searchById ? "ID" : "NAME";
         ImVec2 topSz = font->CalcTextSizeA(badgeFontSize, FLT_MAX, 0.0f, topLabel);
-        draw->AddText(font, badgeFontSize, ImVec2(topMin.x + (topBtnW - topSz.x) * 0.5f, topMin.y + (topTabH - topSz.y) * 0.5f), colText, topLabel);
+        draw->AddText(font, badgeFontSize, ImVec2(topMin.x + (topBtnW - topSz.x) * 0.5f, topMin.y + (topBtnH - topSz.y) * 0.5f), colText, topLabel);
 
         const float kbBtnW = 44.0f * s;
         const float kbBtnH = barH - 8.0f * s;

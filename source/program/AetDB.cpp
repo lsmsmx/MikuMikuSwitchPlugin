@@ -34,14 +34,20 @@ HOOK_DEFINE_TRAMPOLINE(GetAetSetEntry) {
 		// Vector is located at offset +0x18 inside a1 (based on disassembly: ldp x8, x9, [x19, #0x18])
 		auto aetSetEntries = reinterpret_cast<prj::vector<AetSetEntry>*>(reinterpret_cast<uint8_t*>(a1) + 0x18);
 
-		auto it = std::equal_range(aetSetEntries->begin(), aetSetEntries->end(), id, AetSetComparer()).first;
-		if (it == aetSetEntries->end() || it->info.id != id) {
-			if (s_defaultAetSetEntry && *s_defaultAetSetEntry) {
-				return *s_defaultAetSetEntry;
-			}
-			return nullptr;
+		// The set vector is ordered by NAME, not by id (aet_db_ns.xml order:
+		// 30, 1043, 54, 71, 35, 28, 22, 80, 3, 1271, ...; 1110 sets). The original
+		// game built a sparse id->index table precisely because of that, so a binary
+		// search on id can never be used here. It silently misses almost everything --
+		// incl. AET_PS4_MENU (id 1239, at index 1081), which is the set that carries
+		// the menu and its menu_footer_XX layers. Linear scan: correct for any order.
+		for (auto it = aetSetEntries->begin(); it != aetSetEntries->end(); ++it) {
+			if (it->info.id == id) return &it->info;
 		}
-		return &it->info;
+
+		if (s_defaultAetSetEntry && *s_defaultAetSetEntry) {
+			return *s_defaultAetSetEntry;
+		}
+		return nullptr;
 	}
 };
 

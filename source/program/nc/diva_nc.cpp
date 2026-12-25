@@ -119,7 +119,9 @@ int32_t aet::PlayLayer(uint32_t scene_id, int32_t prio, int32_t flags, const cha
 	args.end_time = end_time;
 	args.frame_rate_control = frmctl;
 
-	return PlayLayerAetArgs(&args, 0);
+	const int32_t played = PlayLayerAetArgs(&args, 0);
+	/* WriteLog("[AET] play scene=%u prio=%d layer=%s -> %d\n", scene_id, prio, layer ? layer : "?", played) */;
+	return played;
 }
 
 int32_t aet::PlayLayer(uint32_t scene, int32_t prio, int32_t flags, const char* layer, const vec2* pos, const char* start_marker, const char* end_marker)
@@ -127,11 +129,124 @@ int32_t aet::PlayLayer(uint32_t scene, int32_t prio, int32_t flags, const char* 
 	return PlayLayer(scene, prio, flags, layer, pos, 0, start_marker, end_marker, -1.0f, -1.0f, 0, nullptr);
 }
 
-int32_t aet::PlayLayer(uint32_t scene_id, int32_t prio, const char* layer, int32_t action)
+int32_t aet::PlayLayer(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, int32_t index)
 {
 	AetArgs args;
 	CreateAetArgsOrg(&args, scene_id, layer, prio, action);
-	return PlayLayerAetArgs(&args, 0);
+	// CreateAetLayerData leaves frame_speed at 0 (paused); every animated play
+	// must opt in or the comp renders its first frame forever.
+	args.frame_speed = 1.0f;
+	// The eboot sets this field after building the args and before playing
+	// (FUN_0007cab0: `str w2,[args+0x64]` with args at sp+8 -> 0x64 is `index`).
+	args.index = index;
+	const int32_t played = PlayLayerAetArgs(&args, 0);
+	/* WriteLog("[AET] play scene=%u prio=%d action=%d idx=%d layer=%s -> %d\n", scene_id, prio, action, index, layer ? layer : "?", played) */;
+	return played;
+}
+
+int32_t aet::PlayLayerReplacing(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, int32_t replace_id)
+{
+	AetArgs args;
+	CreateAetArgsOrg(&args, scene_id, layer, prio, action);
+	args.frame_speed = 1.0f;
+	args.index = 0;
+	const int32_t played = PlayLayerAetArgs(&args, replace_id);
+	/* WriteLog("[AET] repl scene=%u prio=%d action=%d layer=%s id=%d -> %d\n",
+	         scene_id, prio, action, layer ? layer : "?", replace_id, played) */;
+	return played;
+}
+
+// Replacing AND positioning in one go: the customize chara badges must keep their
+// anchor (the eboot re-applies `p_chara_part0X_c` on every build) while the LAYER
+// under that anchor changes as the vocalist drum scrolls.
+int32_t aet::PlayLayerAtReplacing(uint32_t scene_id, int32_t prio, const char* layer,
+                                  int32_t action, float x, float y, int32_t replace_id)
+{
+	AetArgs args;
+	CreateAetArgsOrg(&args, scene_id, layer, prio, action);
+	args.frame_speed = 1.0f;
+	args.index = 0;
+	args.pos.x = x;
+	args.pos.y = y;
+	args.pos.z = 0.0f;
+	const int32_t played = PlayLayerAetArgs(&args, replace_id);
+	/* WriteLog("[AET] replnew scene=%u prio=%d action=%d at=%.1f,%.1f layer=%s id=%d -> %d\n",
+	         scene_id, prio, action, x, y, layer ? layer : "?", replace_id, played) */;
+	return played;
+}
+
+// Alpha AND replace in one call: the fade has to be applied to the layer we
+// already own, so the plate never blinks while it fades in or out.
+int32_t aet::PlayLayerAtAlphaReplacing(uint32_t scene_id, int32_t prio, const char* layer,
+                                       int32_t action, float x, float y, float alpha,
+                                       int32_t replace_id)
+{
+	AetArgs args;
+	CreateAetArgsOrg(&args, scene_id, layer, prio, action);
+	args.frame_speed = 1.0f;
+	args.index = 0;
+	args.pos.x = x;
+	args.pos.y = y;
+	args.pos.z = 0.0f;
+	args.color.w = alpha;
+	const int32_t played = PlayLayerAetArgs(&args, replace_id);
+	return played;
+}
+
+int32_t aet::PlayLayerAt(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, float x, float y)
+{
+	AetArgs args;
+	CreateAetArgsOrg(&args, scene_id, layer, prio, action);
+	args.frame_speed = 1.0f;
+	args.pos.x = x;
+	args.pos.y = y;
+	args.pos.z = 0.0f;
+	const int32_t played = PlayLayerAetArgs(&args, 0);
+	/* WriteLog("[AET] play scene=%u prio=%d action=%d at=%.1f,%.1f layer=%s -> %d\n", scene_id, prio, action, x, y, layer ? layer : "?", played) */;
+	return played;
+}
+
+int32_t aet::PlayLayerAtAlpha(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, float x, float y, float alpha)
+{
+	AetArgs args;
+	CreateAetArgsOrg(&args, scene_id, layer, prio, action);
+	args.frame_speed = 1.0f;
+	args.pos.x = x;
+	args.pos.y = y;
+	args.pos.z = 0.0f;
+	args.color.w = alpha;
+	const int32_t played = PlayLayerAetArgs(&args, 0);
+	return played;
+}
+
+int32_t aet::PlayLayerAtScale(uint32_t scene_id, int32_t prio, const char* layer, int32_t action,
+                             float x, float y, float alpha, float scale)
+{
+	AetArgs args;
+	CreateAetArgsOrg(&args, scene_id, layer, prio, action);
+	args.pos.x = x;
+	args.pos.y = y;
+	args.pos.z = 0.0f;
+	args.color.w = alpha;
+	args.scale.x = scale;
+	args.scale.y = scale;
+	args.scale.z = 1.0f;
+	args.frame_speed = 0.0f;
+	const int32_t played = PlayLayerAetArgs(&args, 0);
+	return played;
+}
+
+int32_t aet::PlayLayerAtStatic(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, float x, float y, float alpha)
+{
+	AetArgs args;
+	CreateAetArgsOrg(&args, scene_id, layer, prio, action);
+	args.pos.x = x;
+	args.pos.y = y;
+	args.pos.z = 0.0f;
+	args.color.w = alpha;
+	args.frame_speed = 0.0f;   // freeze on the action's first frame (plate pose)
+	const int32_t played = PlayLayerAetArgs(&args, 0);
+	return played;
 }
 
 int32_t game::GetGlobalPvID()

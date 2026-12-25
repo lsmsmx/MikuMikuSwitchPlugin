@@ -10,11 +10,16 @@
 #include "../ChartRandomizer.hpp"
 #include "Config.hpp"
 #include "PluginHelpUi.hpp"
+#include "SongQuickJump.hpp"
 #include "hid.hpp"
 
 namespace ImGui {
     extern bool g_imguiHasFocus;
 }
+
+// The game's generic dialog (help / confirm); set from GenericDialogPlay, works
+// with or without the FT build. Declared here to avoid pulling in menus.hpp.
+namespace genericDialog { bool IsUp(); }
 
 namespace Hints {
 
@@ -142,13 +147,16 @@ static void DrawStickIcon(ImDrawList* drawList, ImFont* font, ImVec2 pos, const 
 }
 
 static void DrawRandomizerConfirmHint(ImDrawList* drawList, ImFont* font, float s) {
-    if (!s_isSongConfirmActive || IsInCustomize())
+    // Hide while the game's own help/confirm dialog (GenericDialogPlay) is up.
+    if (!s_isSongConfirmActive || IsInCustomize() || genericDialog::IsUp())
         return;
 
     ImGuiIO& io = ImGui::GetIO();
 
     float minusX = 200.0f * s;
     float minusY = 536.0f * s;
+    // FT UI layout nudge: 340 right / 40 down, then 50 left / 10 down.
+    if (Config::enableFtUi) { minusX += 290.0f * s; minusY += 50.0f * s; }
     float radius = 14.0f * s;
     ImVec2 minusCenter(minusX + radius, minusY + radius);
 
@@ -244,13 +252,14 @@ static void DrawMainMenuHelpHint(ImDrawList* drawList, ImFont* font, float s) {
 
     ImGuiIO& io = ImGui::GetIO();
     float startX = 90.0f * s;
-    float startY = io.DisplaySize.y - (38.0f * s);
+    // The FT/PS4 UI sits a little lower; nudge just this help plate down by 6.
+    float startY = io.DisplaySize.y - (38.0f * s) + (Config::enableFtUi ? 6.0f * s : 0.0f);
     float btnRadius = 14.0f * s;
     ImVec2 btnCenter(startX + btnRadius, startY + 13.0f * s);
     DrawRoundButtonPlus(drawList, btnCenter, btnRadius);
 
     const char* text = "MikuMikuSwitchPlugin Help";
-    float fontSize = font->FontSize * 2.3f;
+    float fontSize = font->FontSize * 1.7f;   // was 2.3x -- too large
     ImVec2 txtSz = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
     ImVec2 textPos(startX + (btnRadius * 2.0f) + 12.0f * s, startY + (26.0f * s - txtSz.y) * 0.5f);
 
@@ -264,7 +273,8 @@ static void DrawCustomizeHint(ImDrawList* drawList, ImFont* font, float s) {
 
     ImGuiIO& io = ImGui::GetIO();
     float startX = 90.0f * s;
-    float startY = io.DisplaySize.y - (38.0f * s);
+    // Same FT/PS4 nudge as the help plate.
+    float startY = io.DisplaySize.y - (38.0f * s) + (Config::enableFtUi ? 6.0f * s : 0.0f);
     ImVec2 btnSize(44.0f * s, 26.0f * s);
     DrawSwitchTriggerZL(drawList, font, ImVec2(startX, startY), btnSize, true);
 
@@ -281,6 +291,40 @@ static void DrawAutoPlayBadge(ImDrawList* drawList, ImFont* font, float s) {
         return;
 
     ImGuiIO& io = ImGui::GetIO();
+    float baseFontSz = font->FontSize;
+
+    // FT UI: one row [ AUTOPLAY | ZR | ON/OFF ], anchored to the song-search bar
+    // (same width and row) but 200 left of its ID/NAME button.
+    if (Config::enableFtUi) {
+        // Narrow one-row strip [ AUTOPLAY | ZR | ON/OFF ] whose width ends right
+        // after the label -- NOT tied to the song-search bar. Sits up by the bar,
+        // 200 left of its ID/NAME button (which is at ~471*s in FT).
+        const float h    = 34.0f * s;
+        const float pad  = 10.0f * s;
+        const float gap  = 8.0f * s;
+        const float zrW  = 28.0f * s;
+        const char* label = AutoPlay::g_enabled ? "ON" : "OFF";
+        const ImVec2 titleSz = font->CalcTextSizeA(baseFontSz, FLT_MAX, 0.0f, "AUTOPLAY");
+        const ImVec2 lblSz   = font->CalcTextSizeA(baseFontSz, FLT_MAX, 0.0f, label);
+        const float w    = pad + titleSz.x + gap + zrW + gap + lblSz.x + pad;
+        const float posX = 271.0f * s;   // 471 - 200
+        const float posY = 2.0f * s;
+
+        drawList->AddRectFilled(ImVec2(posX, posY), ImVec2(posX + w, posY + h), IM_COL32(18, 22, 26, 230), 8.0f * s);
+        drawList->AddRect(ImVec2(posX, posY), ImVec2(posX + w, posY + h), IM_COL32(255, 255, 255, 35), 8.0f * s, 0, 1.2f);
+
+        float tx = posX + pad;
+        drawList->AddText(font, baseFontSz, ImVec2(tx, posY + (h - titleSz.y) * 0.5f), IM_COL32(255, 255, 255, 255), "AUTOPLAY");
+
+        ImVec2 zrSize(zrW, 16.0f * s);
+        float bx = tx + titleSz.x + gap;
+        DrawSwitchTriggerZR(drawList, font, ImVec2(bx, posY + (h - zrSize.y) * 0.5f), zrSize, false);
+
+        ImU32 col = AutoPlay::g_enabled ? IM_COL32(18, 205, 205, 255) : IM_COL32(165, 175, 185, 255);
+        drawList->AddText(font, baseFontSz, ImVec2(bx + zrW + gap, posY + (h - lblSz.y) * 0.5f), col, label);
+        return;
+    }
+
     float w = 122.0f * s, h = 50.0f * s;
     float posX = io.DisplaySize.x - w - (24.0f * s);
     float posY = 64.0f * s;
@@ -291,7 +335,6 @@ static void DrawAutoPlayBadge(ImDrawList* drawList, ImFont* font, float s) {
     ImVec2 zrSize(28.0f * s, 15.0f * s);
     DrawSwitchTriggerZR(drawList, font, ImVec2(posX + w - 12.0f * s - zrSize.x, posY + 6.0f * s), zrSize, false);
 
-    float baseFontSz = font->FontSize;
     const char* title = "AUTOPLAY";
     ImVec2 titleSz = font->CalcTextSizeA(baseFontSz, FLT_MAX, 0.0f, title);
     drawList->AddText(font, baseFontSz, ImVec2(posX + 14.0f * s, posY + 6.0f * s + (zrSize.y - titleSz.y) * 0.5f), IM_COL32(255, 255, 255, 255), title);
@@ -317,6 +360,11 @@ static void Draw2DModeBadge(ImDrawList* drawList, ImFont* font, float s) {
     float w = 160.0f * s, h = 34.0f * s;
     float posX = 10.0f * s;
     float posY = io.DisplaySize.y - h - (4.0f * s);
+    // FT UI: right edge flush to the screen, one row above the No Movie badge.
+    if (Config::enableFtUi) {
+        posX = io.DisplaySize.x - w;            // right end at the screen edge
+        posY = io.DisplaySize.y - 228.0f * s;   // one row above No Movie, nudged down 4
+    }
 
     ImU32 bgCol     = g_force2D ? IM_COL32(38, 16, 30, 235)    : IM_COL32(18, 22, 26, 205);
     ImU32 borderCol = g_force2D ? kDivaLightPink               : IM_COL32(255, 255, 255, 30);
@@ -343,9 +391,14 @@ static void DrawNoMovieBadge(ImDrawList* drawList, ImFont* font, float s) {
     if (!s_isPvSelActive || IsInCustomize())
         return;
 
-    float w = 124.0f * s, h = 34.0f * s;
+    ImGuiIO& io = ImGui::GetIO();
+    float w = 124.0f * s, h = 34.0f * s;   // 6px width returned
     float posX = 676.0f * s;
     float posY = 573.0f * s;
+    if (Config::enableFtUi) {
+        posX += 338.0f * s;                    // 330 + 8 more right
+        posY = io.DisplaySize.y - 192.0f * s;  // 2 down
+    }
 
     ImU32 bgCol     = g_noMovie ? IM_COL32(38, 16, 30, 235)    : IM_COL32(18, 22, 26, 205);
     ImU32 borderCol = g_noMovie ? kDivaLightPink               : IM_COL32(255, 255, 255, 30);
@@ -367,7 +420,13 @@ static void DrawNoMovieBadge(ImDrawList* drawList, ImFont* font, float s) {
 }
 
 bool IsVisible() {
+    // The help window owns the screen while it is open (PVsel, both the NSW and
+    // the PS4/FT path draw through these overlays).
+    if (PluginHelpUi::IsOpen()) return false;
     if (CustomizeSelUi::IsOpen()) return false;
+    // While the game's own help/confirm dialog (GenericDialogPlay, opened with "+"
+    // in the song list) is on screen, it owns the PVsel screen -- hide our overlays.
+    if (s_isPvSelActive && genericDialog::IsUp()) return false;
     if (PluginHelpUi::IsMainMenuActive()) return true;
     return (s_topMenuLifeTicks > 0) || s_isPvSelActive || s_isSongConfirmActive;
 }
@@ -392,6 +451,11 @@ void Init() {
     s_isSongConfirmActive = false;
     s_topMenuLifeTicks    = 0;
     s_randomizerMenuOpen  = false;
+}
+
+bool IsSurvivalComboDown() {
+    nn::hid::NpadHandheldState s = nn::hid::GetMergedNpadState();
+    return (s.buttons & nn::hid::Button::ZL) && (s.buttons & nn::hid::Button::ZR);
 }
 
 void ProcessInput() {
@@ -436,6 +500,7 @@ void ProcessInput() {
         return;
 
     constexpr uint64_t kStickLMask = (1ULL << 4);
+    constexpr uint64_t kZLMask     = (1ULL << 8);
     constexpr uint64_t kZRMask     = (1ULL << 9);
 
     bool zr_down = (hid_buttons & kZRMask) != 0;
@@ -453,6 +518,16 @@ void ProcessInput() {
 
     static int s_tap_count = 0;
     static int s_tap_timer = 0;
+
+    // ZR+ZL held together is the game's survival-entry hold. Our NoMovie /
+    // autoplay gestures ride the same ZR trigger, so drop them for the whole
+    // hold and clear the tap memory (otherwise the single-ZR release below
+    // would arm the NoMovie timer on let-go).
+    if ((hid_buttons & kZLMask) && (hid_buttons & kZRMask)) {
+        s_tap_count = 0;
+        s_tap_timer = 0;
+        return;
+    }
 
     if ((l3_down && zr_pressed) || (zr_down && l3_tapped)) {
         if (!Config::no3D) {

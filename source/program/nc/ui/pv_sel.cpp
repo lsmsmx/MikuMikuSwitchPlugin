@@ -8,6 +8,7 @@
 #include "../util.hpp"
 #include "pv_sel.hpp"
 #include "../../Config.hpp"
+#include "../../overlays/Hints.hpp"
 
 constexpr uint32_t AetSelSetID   = 14010050;
 constexpr uint32_t AetSelSceneID = 14010051;
@@ -16,7 +17,7 @@ constexpr const char* StyleNamesInternal[4] = { "arcade", "console", "mixed", "m
 
 namespace pvsel
 {
-	std::string GSWindow::GetModePrefix() { return (Config::enableFtUi || Config::forceFtUI) ? "ps4_" : "nsw_"; }
+	std::string GSWindow::GetModePrefix() { return Config::enableFtUi ? "ps4_" : "nsw_"; }
 	std::string GSWindow::GetLanguageSuffix()
 	{
 		int32_t locale = GetGameLocale();
@@ -123,6 +124,11 @@ namespace pvsel
 
 	bool GSWindow::Ctrl()
 	{
+		{ static int s = 0; if (s++ < 8) {
+			/* WriteLog("[GS] Ctrl in\n") */;
+			/* WriteLog("[GS] Ctrl options=%d\n", option_count) */;
+			/* WriteLog("[GS] Ctrl aet_dirty=%d\n", aet_dirty ? 1 : 0) */;
+		} }
 		// 1. Check if customization task blocks the UI
 		bool is_custom_ready = game::IsCustomizeSelTaskReady();
 		if (is_custom_ready)
@@ -146,17 +152,13 @@ namespace pvsel
 			}
 		}
 
-		// 3. Throttle state logging to avoid log spam (prints once per second at 60fps)
-		static int info_throttle = 0;
-		if (info_throttle++ % 60 == 0)
-		{
-			// //WriteLog("[GSWindow_Ctrl] STATUS: Visible: %d | Toggleable: %d | OptCount: %d | SelIdx: %d | PrefStyle: %d\n",
-			// 	!hidden, IsToggleable(), option_count, selected_index, preferred_style);
-		}
-
 		// PC/PS4 trigger IDs are usually 92 and 13.
 		// NOTE: If your log shows ZL/ZR is, for example, 10 or 24, add it to this condition!
-		if (IsToggleable() && (is->IsButtonTapped(92) || is->IsButtonTapped(13)))
+		// ZR+ZL held is the game's survival-entry hold, not a style cycle: the
+		// game's FUN_001134f0 arms survival on keys 0xd/0xe, and the style
+		// toggle shares those triggers. Suppress it while the combo is down.
+		if (IsToggleable() && !Hints::IsSurvivalComboDown() &&
+		    (is->IsButtonTapped(92) || is->IsButtonTapped(13)))
 		{
 			//WriteLog("[GSWindow_Ctrl] >>> STYLE SWAP TRIGGERED! <<<\n");
 			selected_index = util::Wrap(selected_index + 1, 0, option_count - 1);
@@ -181,6 +183,18 @@ namespace pvsel
 
 	void GSWindow::Disp() const
 	{
+		{
+			static int s = 0;
+			if (s++ < 8) {
+				auto* st = diva_nc::GetInputState(0);
+				/* WriteLog("[GS] playing=%d\n", base_win.IsPlaying() ? 1 : 0) */;
+				/* WriteLog("[GS] hidden=%d\n", hidden ? 1 : 0) */;
+				/* WriteLog("[GS] toggle=%d\n", IsToggleable() ? 1 : 0) */;
+				/* WriteLog("[GS] options=%d\n", option_count) */;
+				/* WriteLog("[GS] dev=%d\n", st ? (int)st->GetDevice() : -1) */;
+				/* WriteLog("[GS] ft=%d\n", Config::enableFtUi ? 1 : 0) */;
+			}
+		}
 		if (!base_win.IsPlaying() || hidden || !IsToggleable())
 			return;
 
@@ -194,7 +208,7 @@ namespace pvsel
 			0
 		};
 
-		const uint32_t* sprites = (Config::enableFtUi || Config::forceFtUI) ? key_sprite_ids_ps4 : key_sprite_ids_nsw;
+		const uint32_t* sprites = Config::enableFtUi ? key_sprite_ids_ps4 : key_sprite_ids_nsw;
 		base_win.DrawSpriteAt("p_key_icon_c", sprites[diva_nc::GetInputState(0)->GetDevice()]);
 	}
 }
@@ -202,47 +216,39 @@ namespace pvsel
 namespace pvsel
 {
 	static bool assets_loaded = false;
+	// The style plates (AetSelSet/SprSelSet) stay resident for the whole session,
+	// like the NSW build: they are loaded once and re-entering PVsel does not
+	// reload them. Cleared only if we ever need a forced reload.
+	static bool s_cacheResident = false;
 
 	void RequestAssetsLoad()
 	{
-		//WriteLog("[AET_DEBUG] RequestAssetsLoad() triggered. AET ID: %d, SPR ID: %d\n", AetSelSetID, SprSelSetID);
+		if (s_cacheResident) return;   // already loaded this session
 
 		libcxx_string str;
 		prj::string_view strv;
 
-		//WriteLog("[AET_DEBUG] Calling aet::LoadAetSet...\n");
 		aet::LoadAetSet(AetSelSetID, &str);
-
-		//WriteLog("[AET_DEBUG] Calling spr::LoadSprSet...\n");
 		spr::LoadSprSet(SprSelSetID, &strv);
-
-		//WriteLog("[AET_DEBUG] RequestAssetsLoad() finished successfully.\n");
 	}
 
 	bool CheckAssetsLoaded()
 	{
+		if (s_cacheResident) return true;
 
 		bool aet_loading = aet::CheckAetSetLoading(AetSelSetID);
 		bool spr_loading = spr::CheckSprSetLoading(SprSelSetID);
 
-		static int poll_throttle = 0;
-		if ((aet_loading || spr_loading) && (poll_throttle++ % 60 == 0))
-		{
-			//WriteLog("[AET_DEBUG] Polling... aet_loading: %d | spr_loading: %d\n", aet_loading, spr_loading);
-		}
-
-		if (!aet_loading && !spr_loading && !assets_loaded)
-		{
-			//WriteLog("[AET_DEBUG] SUCCESS! Both AET and SPR loaded.\n");
-		}
-
 		assets_loaded = !aet_loading && !spr_loading;
+		if (assets_loaded) s_cacheResident = true;
 		return assets_loaded;
 	}
 
 	void UnloadAssets()
 	{
-		//WriteLog("[AET_DEBUG] UnloadAssets() triggered.\n");
+		// Cached for the session (NSW-like): do NOT unload on PVsel exit, so the
+		// style plates are not re-loaded on the next PVsel entry.
+		if (s_cacheResident) return;
 		aet::UnloadAetSet(AetSelSetID);
 		spr::UnloadSprSet(SprSelSetID);
 	}
@@ -319,7 +325,7 @@ void InstallPvSelPS4Hooks();
 
 void InstallPvSelHooks()
 {
-	if (Config::enableFtUi || Config::forceFtUI)
+	if (Config::enableFtUi)
 		InstallPvSelPS4Hooks();
 	else
 		InstallPvSelSwitchHooks();

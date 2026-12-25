@@ -87,6 +87,42 @@ HOOK_DEFINE_TRAMPOLINE(InitRomDirectoryPathsHook) {
     }
 };
 
+/** Push one mod's rom roots into @c s_modRomPaths, HIGHEST priority first.
+ *
+ * Every root is a directory that CONTAINS a "rom/" subdir -- the engine builds
+ * "<root>/rom/<file>", so an earlier root shadows a later one. Layout supported
+ * (PC-style: a shared base with a language overlay on top of it):
+ *
+ *   <mod>/rom                 shared base, ALL languages   (lowest priority)
+ *   <mod>/rom_jp/rom          Japanese overlay (preferred for JP)
+ *   <mod>/rom_steam/rom       Japanese overlay (PC fallback for JP)
+ *   <mod>/rom_steam_en/rom    English overlay
+ *
+ * plus the plain Switch layout (<mod>/rom alone). The base + overlay are BOTH
+ * mounted -- the overlay just wins -- instead of picking one of them, which is
+ * what dropped the "for all languages" copy.
+ */
+static void AddModRomLayers(const std::string& modDir) {
+    const bool jp = Config::forceJapanese;
+
+    // 1) language overlay (overrides the shared base)
+    if (jp) {
+        if (DirectoryExists(modDir + "/rom_jp/rom"))
+            s_modRomPaths.push_back(ToVirtualRomPath(modDir + "/rom_jp"));
+        else if (DirectoryExists(modDir + "/rom_steam/rom"))
+            s_modRomPaths.push_back(ToVirtualRomPath(modDir + "/rom_steam"));
+    } else {
+        if (DirectoryExists(modDir + "/rom_steam_en/rom"))
+            s_modRomPaths.push_back(ToVirtualRomPath(modDir + "/rom_steam_en"));
+        else if (DirectoryExists(modDir + "/rom_steam/rom"))
+            s_modRomPaths.push_back(ToVirtualRomPath(modDir + "/rom_steam"));
+    }
+
+    // 2) shared base for all languages (under the overlay)
+    if (DirectoryExists(modDir + "/rom"))
+        s_modRomPaths.push_back(ToVirtualRomPath(modDir));
+}
+
 void ModLoader::init() {
     if (!Config::enableMods || Config::modsDirectoryPath.empty()) return;
 
@@ -98,36 +134,11 @@ void ModLoader::init() {
         }
     }
 
-    // 2. Resolve Steam or Vanilla mod root paths to virtual RomFS paths
+    // 2. Mount each mod's rom roots as a LAYER STACK (overlay over base). Mods
+    //    are pushed in priority order, so s_modRomPaths stays sorted
+    //    highest-first: mod[0] overlay, mod[0] base, mod[1] overlay, ...
     for (auto& modDir : modDirectoryPaths) {
-        bool hasSteamJp = DirectoryExists(modDir + "/rom_steam/rom");
-        bool hasSteamEn = DirectoryExists(modDir + "/rom_steam_en/rom");
-
-        std::string targetModPath = "";
-
-        if (Config::forceJapanese) {
-            // Japanese region mode: pick rom_steam, or fallback to rom_steam_en if missing
-            if (hasSteamJp) {
-                targetModPath = modDir + "/rom_steam";
-            } else if (hasSteamEn) {
-                targetModPath = modDir + "/rom_steam_en";
-            }
-        } else {
-            // Default/English mode: pick rom_steam_en, or fallback to rom_steam if missing
-            if (hasSteamEn) {
-                targetModPath = modDir + "/rom_steam_en";
-            } else if (hasSteamJp) {
-                targetModPath = modDir + "/rom_steam";
-            }
-        }
-
-        // If a Steam directory was selected, mount it directly as the mod root
-        if (!targetModPath.empty()) {
-            s_modRomPaths.push_back(ToVirtualRomPath(targetModPath));
-        } else if (DirectoryExists(modDir + "/rom")) {
-            // Fallback for standard Switch mod structure (modfolder/rom)
-            s_modRomPaths.push_back(ToVirtualRomPath(modDir));
-        }
+        AddModRomLayers(modDir);
     }
 
     // Initialize mod prefixes for the Database (MdataMgr)

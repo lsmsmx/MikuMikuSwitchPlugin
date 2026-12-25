@@ -1,4 +1,4 @@
-# MikuMikuSwitchPlugin
+# MikuMikuSwitchPlugin v13.0
 A framework for injecting C/C++ code into Nintendo Switch applications/applet/sysmodules.
 Forked specifically for Hatsune Miku Project Diva Megamix!
 ^.^
@@ -6,22 +6,30 @@ Forked specifically for Hatsune Miku Project Diva Megamix!
 > [!NOTE]
 > If you have issues, reach out to `lsmsmx` on Discord.
 
+# Support
+
+If you enjoy the plugin, you can Support the project to pay off a couple thousand hours of Ghidra/Editing I had in 2026:
+- [Boosty](https://boosty.to/lsmsmx)
 
 -------------------------------------------------------------------------------------------------------------------------
 
 # Current Features
 - Full support of mod_ prefix! Making it easy to install mods as on PC
 - FT Restoration (graphic options and stuff) Use with improved shaders (tonemap improved!) from https://github.com/lsmsmx/Megamix-FT_Restoration
+- FULL FT UI (fixed assets on GB)
 - Rewritten memory allocators to prevent from crashing
 - 95% New Classics Port (USE ORIGINAL ASSETS FROM PC VERSION)
+- AFT GAM_SKIN Restoration
 - DEBUG AND FREECAM
 - MLAA, TAA, leaf effect restoration, bloom/glare fixed for higher res (Sega bugs)
 - USM VP9 codec Support, *most* PC mods support
+- Native Screenshots (jpg, png, bmp) + restoration loading_bg
 - Spr_set_back Sega bug fix (rescaling bg image in pv)
 - Full 2D and NoMovie modes
 - Attract theater mode restoration (restores absent buttons) missing files https://gamebanana.com/mods/728835
 - No Songs limit, saving scores and modules and custom items in external savedata
 - Touch to mouse, touch to flicks/stars/sliders for pv game
+- Motion Sliders/Flicks/Stars
 - Keyboard mode
 - Thumbnail loader
 - Skip Logos patch
@@ -36,15 +44,18 @@ Forked specifically for Hatsune Miku Project Diva Megamix!
 - FXAA, forced toon removed and ft lighting in customization menu
 - No Module, COS limit
 - Hairstyles entries Sega bug fixed
-- Opd generation, light_param and other goodies save and load through debug
+- OPD generation with fixes, light_param and other goodies save and load through debug
+- DT_AET playing Aets
 - Aet effects limit increased from 83 to 256
 - Huge full implementation of str_array code injection to make modules to work properly without crashing the game, since simple patches wasn't enough. Custom hairs work too!
 - Increased limit of lyric entries from 150 to 1000 in pv_db
+- Increased 75 characters limit for one line lyrics
 - Mod_str_array.toml support
 - Challenge time for all difficulties
-- Saturation patch for my friend
+- Cut Songs ported (Saturation specifically)
+- Hand scaling fixed patch, watermarks, lyrics, ExPatch, force japanese
 - AetDB fix port to prevent unnecessary memory allocations
-- SpriteDrawLimit memory allocations fix port for debug mode
+- SpriteDrawLimit memory allocations fix port for debug mode. AET_DT fixes by guards
 - Resolution scaler and Post Processing overlay
 - FPS Counter Overlay
 - Audio Boost
@@ -59,10 +70,12 @@ Forked specifically for Hatsune Miku Project Diva Megamix!
 - Hints
 
 # Instructions
+- Plugin subsdk9 and main.npdm goes to sdmc:/atmosphere/contents/TitleID/exefs/
 - External save file (for NC too) is located in sdmc:/MikuMikuSwitchPlugin/Save/
 - mod_str_array.toml can be placed in sdmc:/MikuMikuSwitchPlugin/lang2/folder. Apparently you can also use game dlc prefixes, idea by Dandy Bleat. But with new mods support, just don't touch the location of already existing mod specific mod_str_array.toml and enjoy names
-- Drop your mods in sdmc:/atmosphere/contents/TitleID/romfs/mods (no more need to convert .usm!)
-- Config file location is sdmc:/MikuMikuSwitchPlugin/config.toml
+- Drop your mods in sdmc:/atmosphere/contents/TitleID/romfs/mods/ (no more need to convert .usm!)
+- Global Config file location is sdmc:/MikuMikuSwitchPlugin/config.toml
+- Screenshots will go into MikuMikuSwitchPlugin/Screenshots/
 - Motion dumps in sdmc:/MikuMikuSwitchPlugin/Dump/*.txt
 - Wind dumps in sdmc:/MikuMikuSwitchPlugin/Wind/*.txt
 - Disable mods by putting `mods = false`
@@ -95,7 +108,7 @@ Hotkeys:
 - (Right stick) — Look in a desired direction judged by stick movement
 - (B/X) — Move Down/Up
 - (L/R) — Zoom Out/In
-- (Hold_Y + L/R) — Rotate (lean) Left/Right
+- (Hold_Y + L/R) — Roll (lean) Left/Right
 - (Hold_R3) — Speed boost of any camera movement
  _note_: you can still use A button to pause without menu and capture beauty
 
@@ -116,17 +129,30 @@ Hotkeys:
 -------------------------------------------------------------------------------------------------------------------------
 
 # New Classics
-- Playalable port of New Classics
+- Playlable port of New Classics
 - Chart packs or nc song packs load the same
 - Specific aet hit works, thx to DeepSeek
 - NC Settings - go to customization menu and press ZL to change. Fully ported to ImGUI
 
+# FT UI
+- The porting process was very hard, since I went down the RE way. AI assisted RE process
+- Restored code that uses OG PS4 assets so its independent from other projects
+- Deny any NSW assets loading to save memory while `ft_ui=true`
+- Full Customization menu, Results, Toggles, Title Screen, 2/3 types of HELP_WIN (99% perfect)
+- Survival mode works. If a song has NC styled charts they can be played in survival, keep the style and switch to survival. Adding different songs is possible by editing OG survival db
+- You can take screenshot and it will be loaded if you choose PV VIDEOS screenshots in settings as loading_bg. Supports png, jpg, bmp, also jpg compression
+- Uses Motion and Touch Sliders feature
+- For better experience "missing movies" and "restore ps4 module preview" mods on GB
+
+# AFT GAM_SKIN
+- Supports 738 available from AFT (can be obtained on GB) skins that were gated before adding aets to the map with a "_SKIN" marker. Spritesheets are on GB. Randomizing skin is possible
+- AFT specific option allows to not change pvgame_ui and fix score animation when aft ui is used
 
 -------------------------------------------------------------------------------------------------------------------------
 
-# ImGUI API Integration for Song Searchbar, Dimming, Volume Boost, Input Tracker, .bss, Resolution Scale & Post Processing, FPS Counter, Hints Overlays; NC Options, Bones Control, Animation Recorder Player, State Switcher, Wind control, Savedata saving, Help, Virtual keyboard windows;
+# ImGUI API Integration & Overlays/Windows;
 - ImGui Debug Window can be toggled by pressing "+" & "-"
-- NVN functiones hooked and shader written to display ImGUI
+- NVN functions hooked and shader written to display ImGUI
 - All windows use official nn::pl Nintendo font
 - Song searchbar through ImGUI in pv_sel menu, touch to call virtual keyboard or possible to use physical, fuzzy search by name and id search
 - 2D mode with double ZR tap, No movies with L3+ZR, single ZR for Autoplay, tied to pv_sel 6th internal state
@@ -143,9 +169,10 @@ Hotkeys:
 - Toggling Input Overlay will open a new imgui window that is tied to centered bottom of screen, no user interaction, slight transparency. Tracks all your inputs. Useful for people who records videos. Will look like Nintendo Switch Grip for Joycons. It will use keyboard overlay after you press F10 or L3+R3 second time
 - Ext Savedata backup within debug menu
 - Wind Control window with fully customizable control params and saving option
-- Mouth Focus Switch by holding ZR + ZL buttons for 0.5 seconds for quick switch between in-game debug and imgui window
+- Mouse Focus Switch by holding ZR + ZL buttons for 0.5 seconds for quick switch between in-game debug and imgui window
 - Change Substates within the menu
 - .bss free RAM overlay with update button, enable with holding L3+R3+ZL. Update with L3 while in menu
+- Native Screenshots with R3+Minus with notification pop-up
 - New Classics window toggled with ZL in customization menu
 - Hints - help window and badges
 
@@ -156,7 +183,7 @@ Hotkeys:
 - Sega set up 900mb pool for any data above 128kb and 384mb pool for less than 128kb
 - With their default management, heavy songs with mods dbs loaded, empties out one of pools causing OOM crash
 - Fixed by managing to use both pools for any data, saving game from crash
-- spr_ps4_cmn being prevented from loading, saving 100mb from GPU pool, -ft_ui is unusable anymore ig lol
+- spr_ps4_cmn being prevented from loading (when FTUI is disabled), saving 100mb from GPU pool
 - Also fixed stupid SEGA tex_db and obj_db allocation which takes 100+ mbs of RAM for sorting O(MaxID) on PC mods with 7 digit ids
 _remember to optimise mods, and keep in mind that menus take several hundreds mbs on the boot_
 
@@ -168,13 +195,12 @@ _remember to optimise mods, and keep in mind that menus take several hundreds mb
 - Delete subsdk8, it was outdated, and suddenly turned out to cause framerate drop, everything is within subsdk9 now
 - Config lets you set many things, all explained
 - If song with video crashes, just convert it to vp9/h264 mp4 and also pack into .usm if you want, ive seen random ahh people using webm with audio, avi inside of usm, these are NOT supported, but theyre these 3%. Most people know that MM+ uses vp9
-- You can totally disable debug and freecam by having `debug = false` in global config file. This way, none of hotkeys and state selectors can be used
+- By totally disabling debug and freecam, none of hotkeys and state selectors can be used
 - Debug may crash randomly when you select something. From my experience, the same random crashes happen in MM+
-- Aet_DT is known to crash, even tho it works fine in MM+. It seems to fail at `strlen and cmp` or something. No solution was found, even after disabling half of plugin features and all mods even LayerFS ones
 - Forced Japanese option came with broken pause menu, because of Sega putting whole global spr_db.bin in dlc18 that made it break jp interface slightly. But i got it fixed by redirection in code
 - Make sure to not overload the game with mods, game isnt optimized well for ns
-- Newly investigated, auth_db allocates memory strongly up to max slot so there is a script available to change numbers in auth db and stage db, USE IT! put it net to stage_data.bin and auth3d_db folder
-- Heavy modules arent that heavy if you just use another script that lowers 4K textures to 1024px. Put objset folder next to the scriptl, it will generate folder with optimized .obj files
+- Newly investigated, auth_db allocates memory strongly up to max slot so there is a script available to change numbers in auth db and stage db, USE IT! put it next to stage_data.bin and auth3d_db folder, run with --merge flag. Updated version merges several auth3d_db into one for the least memory consumption
+- Heavy modules arent that heavy if you just use another script that lowers 4K textures to 1024px. Put objset folder next to the script, it will generate folder with optimized .obj files
 - args.txt explained https://gamebanana.com/threads/229175
 
 
@@ -192,12 +218,13 @@ _remember to optimise mods, and keep in mind that menus take several hundreds mb
 -------------------------------------------------------------------------------------------------------------------------
 
 # TitleID to be used
+```c
 const char *possible_tids[] = {
-
-       - "0100F3100DA46000", // JP (Mega39s)
-       - "01001CC00FA1A000", // EN (MegaMix)
-       - "0100BE300FF62000", // KR (Mega39s)
+       "0100F3100DA46000", // JP (Mega39s)
+       "01001CC00FA1A000", // EN (MegaMix)
+       "0100BE300FF62000", // KR (Mega39s)
 };
+```
 
 # Credit
 - Atmosphère: A great reference and guide.
@@ -215,7 +242,7 @@ const char *possible_tids[] = {
 - SpriteDrawLimit by https://github.com/korenkonder/MMPlusMods/tree/master/src/SpriteDrawLimit
 - AetDB fix by https://github.com/blueskythlikesclouds/DivaModLoader/pull/37
 - Skip logos patch original ips by bakonpancakz
-- Thanks to Dandy Bleat for help with New Classics
+- Thanks to Dandy Bleat for help with New Classics. UPD: for providing assets from ps4
 
 
 -------------------------------------------------------------------------------------------------------------------------
@@ -228,7 +255,7 @@ const char *possible_tids[] = {
 - 96-98 left wrist
 - 98-101 left hand index finger
 - 102-105 left hand smallest finger
-- 105-109 left hand 4th finter
+- 105-109 left hand 4th finger
 - 109-113 left hand middle finger
 - 113-117 left hand thumb
 - 124-129 right shoulder
