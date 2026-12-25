@@ -65,6 +65,33 @@ namespace nn::hid {
     inline GetMouseStateFunc GetMouseState = nullptr;
     inline GetKeyboardStateFunc GetKeyboardState = nullptr;
 
+    // ---- Six-axis (gyro) --------------------------------------------------
+    struct Vec3 { float x, y, z; };
+    // nn::hid::SixAxisSensorState (libnx HidSixAxisSensorState layout).
+    struct SixAxisSensorState {
+        uint64_t deltaTime;        // +0x00
+        uint64_t samplingNumber;   // +0x08
+        Vec3 acceleration;         // +0x10
+        Vec3 angularVelocity;      // +0x1C  (rad/s)
+        Vec3 angle;                // +0x28
+        uint8_t rest[0x80];        // direction matrix + attributes + pad
+    };
+
+    inline const uint32_t NPAD_STYLE_FULLKEY = 1u << 0;
+    inline const uint32_t NPAD_STYLE_HANDHELD = 1u << 1;
+    inline const uint32_t NPAD_STYLE_JOYDUAL = 1u << 2;
+
+    typedef uint32_t (*GetNpadStyleSetFunc)(const uint32_t& id);
+    typedef int32_t  (*GetSixAxisHandlesFunc)(uint32_t* handles, int total, const uint32_t& id, uint32_t style);
+    typedef int32_t  (*StartSixAxisFunc)(const uint32_t& handle);
+    typedef void     (*GetSixAxisStateFunc)(SixAxisSensorState* out, const uint32_t& handle);
+    typedef bool     (*IsSixAxisAtRestFunc)(const uint32_t& handle);
+    inline GetNpadStyleSetFunc   GetNpadStyleSet = nullptr;
+    inline GetSixAxisHandlesFunc GetSixAxisSensorHandles = nullptr;
+    inline StartSixAxisFunc      StartSixAxisSensor = nullptr;
+    inline GetSixAxisStateFunc   GetSixAxisSensorState = nullptr;
+    inline IsSixAxisAtRestFunc   IsSixAxisSensorAtRest = nullptr;
+
     inline bool isHidInitialized = false;
 
     inline void Initialize() {
@@ -80,6 +107,11 @@ namespace nn::hid {
         const char* symGetMouse  = "_ZN2nn3hid13GetMouseStateEPNS0_10MouseStateE";
         const char* symInitKb    = "_ZN2nn3hid18InitializeKeyboardEv";
         const char* symGetKb     = "_ZN2nn3hid16GetKeyboardStateEPNS0_13KeyboardStateE";
+        const char* symStyleSet  = "_ZN2nn3hid15GetNpadStyleSetERKj";
+        const char* symSixHandles = "_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE";
+        const char* symSixStart  = "_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE";
+        const char* symSixGet    = "_ZN2nn3hid21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19SixAxisSensorHandleE";
+        const char* symSixRest   = "_ZN2nn3hid21IsSixAxisSensorAtRestERKNS0_19SixAxisSensorHandleE";
 
         for(int i = static_cast<int>(exl::util::ModuleIndex::Start); i < static_cast<int>(exl::util::ModuleIndex::End); i++) {
             auto index = static_cast<exl::util::ModuleIndex>(i);
@@ -98,6 +130,11 @@ namespace nn::hid {
                 resolve(symGetMouse, GetMouseState);
                 resolve(symInitKb, InitializeKeyboard);
                 resolve(symGetKb, GetKeyboardState);
+                resolve(symStyleSet, GetNpadStyleSet);
+                resolve(symSixHandles, GetSixAxisSensorHandles);
+                resolve(symSixStart, StartSixAxisSensor);
+                resolve(symSixGet, GetSixAxisSensorState);
+                resolve(symSixRest, IsSixAxisSensorAtRest);
             }
         }
 

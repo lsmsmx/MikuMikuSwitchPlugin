@@ -44,8 +44,6 @@
 
 #define ADDR_UNLOCK_PATCH         FIX(0x0CA400)
 
-#define OFFSET_SATURATION_1       FIX(0x5D1B64)
-#define OFFSET_SATURATION_2       FIX(0x5D29B0)
 
 HOOK_DEFINE_TRAMPOLINE(TaskAdvLogo) {
     static int Callback(void* this_ptr) {
@@ -98,6 +96,12 @@ inline void ApplyCustomPatches() {
         exl::patch::CodePatcher(ADDR_UNLOCK_PATCH).Write<uint32_t>(0x52800020);
     }
 
+    // Restore Cut Songs (i.e Saturation)
+    if (Config::restoreCutSongs) {
+        exl::patch::CodePatcher(0x5d1a64).Write<uint64_t>(0xD503201FD503201FULL);
+        exl::patch::CodePatcher(0x5d28b0).Write<uint64_t>(0xD503201FD503201FULL);
+    }
+
     // TaskAdvLogo mov 1 and ret but hook cuz very early timings
     TaskAdvLogo::InstallAtOffset(0x77ac0);
 
@@ -124,12 +128,7 @@ inline void ApplyCustomPatches() {
         exl::patch::CodePatcher(ADDR_FORCE_JP_2).Write<uint32_t>(0x52800008);
     }
 
-    // 5. FT UI leftovers
-    if (Config::forceFtUI) {
-        exl::patch::CodePatcher(0xAE7EA8).Write<uint64_t>(0x00347370646F6D2D);
-        exl::patch::CodePatcher(0xACC6DF).Write<uint8_t>(0x00);
-    }
-    // 6. No movies
+    // 5. No movies
     if (Config::noMV) {
         exl::patch::CodePatcher(0x004CA9A0).Write<uint32_t>(0x1400006A);
         exl::patch::CodePatcher(0x004CAB54).Write<uint32_t>(0x14000081);
@@ -161,12 +160,16 @@ inline void ApplyCustomPatches() {
     exl::patch::CodePatcher(ADDR_COS_LIMIT_3).Write<uint32_t>(0x2A1F03E9);
     exl::patch::CodePatcher(ADDR_COS_LIMIT_3_CSEL_FIX).Write<uint32_t>(0x2A1403F7);
 
-    // Saturation song patch
-    exl::patch::CodePatcher(OFFSET_SATURATION_1).Write<uint32_t>(0x710F951F);
-    exl::patch::CodePatcher(OFFSET_SATURATION_2).Write<uint32_t>(0x710F903F);
-
     // Effect and open lyrics limits
     exl::patch::CodePatcher(ADDR_EFF_LIMIT).Write<uint32_t>(0x7103FC3F);
     exl::patch::CodePatcher(ADDR_LYRIC_LIMIT).Write<uint32_t>(0xF10FA27F);
+
+    // "Loading Screens" row of csOptionMenu (value at this+0x198, 0=def+vid,
+    // 1=def, 2=vid). The NSW port hard-zeroes it in the ctor (0x9AE20) and
+    // again every menu refresh (FUN_0009b000, 0x9B0D8) - that is why the row
+    // always falls back to "Default+VidPhotos". NOP both stores so the value
+    // the player picks is no longer clobbered.
+    exl::patch::CodePatcher(0x9AE20).Write<uint32_t>(0xD503201F);  // str wzr,[x19,#0x198] (ctor)
+    exl::patch::CodePatcher(0x9B0D8).Write<uint32_t>(0xD503201F);  // str wzr,[x19,#0x198] (refresh)
 
 }

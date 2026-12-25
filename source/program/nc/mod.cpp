@@ -33,6 +33,8 @@ namespace Dimming {
     void OnPvGameInit();
 }
 
+namespace GamSkin { void PvInit(); void PvPump(); void PvDest(); } // GamSkin.cpp
+
 // 1. TaskPvGameInit (0x64c910)
 HOOK_DEFINE_TRAMPOLINE(TaskPvGameInitHook) {
 	static bool Callback(uint64_t a1) {
@@ -67,6 +69,7 @@ HOOK_DEFINE_TRAMPOLINE(TaskPvGameInitHook) {
 
 		macro_state.sensivity = 1.0f - nc::GetSharedData().stick_sensitivity / 100.0f;
 
+		GamSkin::PvInit();
 		bool ret = Orig(a1);
 
 		Dimming::OnPvGameInit();
@@ -96,6 +99,7 @@ HOOK_DEFINE_TRAMPOLINE(TaskPvGameCtrlHook) {
 			}
 		}
 
+		GamSkin::PvPump();
 		return Orig(a1);
 	}
 };
@@ -123,6 +127,7 @@ HOOK_DEFINE_TRAMPOLINE(TaskPvGameDestHook) {
 			state.files_loaded = false;
 		}
 
+		GamSkin::PvDest();
 		return Orig(a1);
 	}
 };

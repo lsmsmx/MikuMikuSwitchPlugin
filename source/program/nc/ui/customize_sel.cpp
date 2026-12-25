@@ -206,20 +206,21 @@ namespace CustomizeSelUi
                 int32_t cur = cfg->tech_zone_style;
                 cur = util::Wrap(cur + dir, 0, 2);
                 cfg->tech_zone_style = (int8_t)cur;
-                shared.tech_zone_style = cur;
                 changed = true;
             }
             else if (g_selectedItem == 1)
             {
-                int32_t* tzPrio = reinterpret_cast<int32_t*>(&shared.reserved[4]);
                 int32_t styles[] = { 0, 1, 2, 3, 6, 20 };
                 constexpr int num = 6;
                 int cur = 1;
                 for (int i = 0; i < num; i++) {
-                    if (styles[i] == *tzPrio) { cur = i; break; }
+                    if (styles[i] == static_cast<int32_t>(shared.tech_zone_style)) {
+                        cur = i;
+                        break;
+                    }
                 }
                 cur = util::Wrap(cur + dir, 0, num - 1);
-                *tzPrio = styles[cur];
+                shared.tech_zone_style = static_cast<decltype(shared.tech_zone_style)>(styles[cur]);
                 changed = true;
             }
         }
@@ -439,10 +440,15 @@ namespace CustomizeSelUi
                 int curDisp = std::clamp((int)cfg->tech_zone_style, 0, 2);
                 rows.push_back({ "Display", tzDispNames[curDisp], "Choose when to display the visual indicator for the Technical Zone.", "The score is not affected in Arcade-style charts." });
 
-                int32_t tzPrio = *reinterpret_cast<int32_t*>(&shared.reserved[4]);
-                std::string prioName = "F 2nd";
-                if (tzPrio == 0) prioName = "F"; else if (tzPrio == 1) prioName = "F 2nd"; else if (tzPrio == 2) prioName = "X"; else if (tzPrio == 3) prioName = "Future Tone"; else if (tzPrio == 6) prioName = "Mega Mix+"; else if (tzPrio == 20) prioName = "Match UI";
-                rows.push_back({ "Sound Priority", prioName, "Choose which sound effect set takes priority during Technical Zones.", "" });
+                int32_t tzStyle = static_cast<int32_t>(shared.tech_zone_style);
+                std::string styleName = "F 2nd";
+                if (tzStyle == 0) styleName = "F";
+                else if (tzStyle == 1) styleName = "F 2nd";
+                else if (tzStyle == 2) styleName = "X";
+                else if (tzStyle == 3) styleName = "Future Tone";
+                else if (tzStyle == 6) styleName = "Mega Mix+";
+                else if (tzStyle == 20) styleName = "Match UI";
+                rows.push_back({ "Style", styleName, "Choose the visual style for Technical Zones.", "" });
             }
             else if (g_currentPage == 2)
             {

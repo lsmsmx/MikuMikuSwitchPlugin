@@ -266,8 +266,35 @@ void MacroState::UpdateSticks(diva_nc::InputState* input_state, const std::chron
             static_cast<float>(-(rawY)) / 32767.0f
         };
 
+        // Allow instant back-and-forth flicks without requiring a 1-frame (0,0) gap
+        struct PrevStick { const StickState* key; float x; float y; };
+        static PrevStick s_prev_sticks[4] = {};
+        PrevStick* prev = &s_prev_sticks[index & 1];
+        for (int k = 0; k < 4; ++k)
+        {
+            if (s_prev_sticks[k].key == state || s_prev_sticks[k].key == nullptr)
+            {
+                s_prev_sticks[k].key = state;
+                prev = &s_prev_sticks[k];
+                break;
+            }
+        }
+
+        float prev_len_sq = prev->x * prev->x + prev->y * prev->y;
+        float cur_len = pos.length();
+        if (prev_len_sq >= sensivity * sensivity && cur_len >= sensivity)
+        {
+            float dot = prev->x * pos.x + prev->y * pos.y;
+            if (dot <= 0.0f)
+            {
+                state->flick_block = false;
+            }
+        }
+        prev->x = pos.x;
+        prev->y = pos.y;
+
         state->prev_distance = state->distance;
-        state->distance = checkDeadzoned(pos) ? 0.0f : pos.length();
+        state->distance = checkDeadzoned(pos) ? 0.0f : cur_len;
         state->returning = state->distance < state->prev_distance;
         state->flicked = false;
 

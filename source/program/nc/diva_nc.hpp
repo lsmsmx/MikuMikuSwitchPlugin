@@ -982,7 +982,24 @@ namespace aet
 	int32_t PlayLayer(uint32_t scene_id, int32_t prio, int32_t flags, const char* layer, const diva_nc::vec2* pos, int32_t index, const char* start_marker, const char* end_marker, float start_time, float end_time, int32_t a11, void* frmctl);
 	int32_t PlayLayer(uint32_t scene, int32_t prio, int32_t flags, const char* layer, const diva_nc::vec2* pos, const char* start_marker, const char* end_marker);
 
-	int32_t PlayLayer(uint32_t scene_id, int32_t prio, const char* layer, int32_t action);
+	int32_t PlayLayer(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, int32_t index = 0);
+	// Same as PlayLayer, but plays INTO an existing layer id: the engine swaps the
+	// layer in place instead of creating a new one (PS4 chrome helper does exactly
+	// this with the id it stored for the previous screen: FUN_001722e0(args, oldId),
+	// eboot 0x65bc40). Pass 0 to create a fresh layer.
+	int32_t PlayLayerReplacing(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, int32_t replace_id);
+	// Replace + position in one call: the chara badge must keep its anchor while the
+	// layer under it changes as the vocalist drum scrolls.
+	int32_t PlayLayerAtReplacing(uint32_t scene_id, int32_t prio, const char* layer,
+	                             int32_t action, float x, float y, int32_t replace_id);
+	// Alpha + replace: fade the layer we already own (no blink while fading).
+	int32_t PlayLayerAtAlphaReplacing(uint32_t scene_id, int32_t prio, const char* layer,
+	                                  int32_t action, float x, float y, float alpha,
+	                                  int32_t replace_id);
+	int32_t PlayLayerAt(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, float x, float y);
+	int32_t PlayLayerAtAlpha(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, float x, float y, float alpha);
+	int32_t PlayLayerAtScale(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, float x, float y, float alpha, float scale);
+	int32_t PlayLayerAtStatic(uint32_t scene_id, int32_t prio, const char* layer, int32_t action, float x, float y, float alpha);
 }
 
 namespace spr

@@ -18,7 +18,7 @@ static void DrawNumberOrText(const AetComposition& comp, int32_t prio, const cha
 	{
 		const AetLayout& layout = it->second;
 
-		uint32_t font_id = (Config::enableFtUi || Config::forceFtUI) ? 49485 : 53022;
+		uint32_t font_id = Config::enableFtUi ? 49485 : 53022;
 		FontInfo font = FontInfo::CreateSpriteFont(font_id, 34, 32);
 		font.SetSize(font.size.x * layout.matrix.row0.x, font.size.y * layout.matrix.row1.y);
 
@@ -145,7 +145,7 @@ void InstallResultSwitchHooks();
 
 void nc::InstallResultsHook()
 {
-	if (Config::enableFtUi || Config::forceFtUI)
+	if (Config::enableFtUi)
 		InstallResultPS4Hooks();
 	else
 		InstallResultSwitchHooks();

@@ -438,7 +438,7 @@ static bool usmFileOpen(const char* path, UsmFile* f) {
     int64_t sz = 0;
     r = g_rawFs.getSize(&sz, rawHandle(f->h));
     if (R_FAILED(r) || sz <= 0 || sz > (512LL * 1024 * 1024)) {
-        WriteLog("[USM] stream: bad size %lld\n", (long long)sz);
+        /* WriteLog("[USM] stream: bad size %lld\n", (long long)sz) */;
         g_rawFs.close(rawHandle(f->h));
         f->open = false;
         return false;
@@ -447,7 +447,7 @@ static bool usmFileOpen(const char* path, UsmFile* f) {
     f->cap  = kUsmWindowSize;
     f->win  = static_cast<uint8_t*>(malloc(f->cap));
     if (!f->win) {
-        WriteLog("[USM] stream: window malloc failed\n");
+        /* WriteLog("[USM] stream: window malloc failed\n") */;
         g_rawFs.close(rawHandle(f->h));
         f->open = false;
         return false;
@@ -1135,9 +1135,9 @@ static bool mkvBuildAndWrite(UsmFile* file, VPlan* plan) {
     const uint64_t totalSize =
         ebmlElem + 4 + 8 + segmentPayload + kTrailerSize;
 
-    WriteLog("[USM] mkv: n=%zu %ux%u codec=%d totalSize=%llu\n",
+    /* WriteLog("[USM] mkv: n=%zu %ux%u codec=%d totalSize=%llu\n",
              n, g_remuxW, g_remuxH, g_remuxCodec,
-             (unsigned long long)totalSize);
+             (unsigned long long)totalSize) */;
 
     // ---- output -----------------------------------------------------------
     // Nothing is written: the same element stream is produced, but payload
@@ -1308,8 +1308,8 @@ static bool mkvBuildAndWrite(UsmFile* file, VPlan* plan) {
         plan->size = totalSize;
         plan->ok   = true;
     } else {
-        WriteLog("[USM] plan: size mismatch pos=%llu want=%llu\n",
-                 (unsigned long long)w.pos, (unsigned long long)totalSize);
+        /* WriteLog("[USM] plan: size mismatch pos=%llu want=%llu\n",
+                 (unsigned long long)w.pos, (unsigned long long)totalSize) */;
     }
     free(ts);
     free(keys);
@@ -1586,7 +1586,7 @@ static uint64_t vfileInstall(VBundle* b) {
             if (g_vfiles[i].used < slot->used) slot = &g_vfiles[i];
         }
         retired = slot->bundle;
-        WriteLog("[USM] vfile: every slot busy, retiring the oldest\n");
+        /* WriteLog("[USM] vfile: every slot busy, retiring the oldest\n") */;
     }
 
     slot->gen  = (slot->gen + 1) & kVFileGenMask;
@@ -1620,9 +1620,9 @@ static void vfileDestroy(VBundle* b) {
         g_planCache.headHash = b->headHash;
         g_planCache.have     = true;
         vfileUnlock();
-        WriteLog("[USM] vfile: caching plan for %s (%llu bytes, %zu pieces)\n",
+        /* WriteLog("[USM] vfile: caching plan for %s (%llu bytes, %zu pieces)\n",
                  b->usmPath, (unsigned long long)g_planCache.plan.size,
-                 g_planCache.plan.pieces.size());
+                 g_planCache.plan.pieces.size()) */;
     }
     usmFileClose(&b->src);
     // swap, not shrink_to_fit: this build has no exceptions to catch.  The move
@@ -1669,22 +1669,22 @@ static uint32_t vfileHeadHash(UsmFile* f) {
 // bundle because reads are served through it.
 static bool vfileBuildPlan(VBundle* b, UsmFile* f, const char* usmPath) {
     if (!parseUsmFileStream(f)) {
-        WriteLog("[USM] vfile: parse failed %s\n", usmPath);
+        /* WriteLog("[USM] vfile: parse failed %s\n", usmPath) */;
         usmFileClose(f);
         g_remuxFrames.clear();
         return false;
     }
-    WriteLog("[USM] vfile: plan %s frames=%zu codec=%d %ux%u\n",
-             usmPath, g_remuxFrames.size(), g_remuxCodec, g_remuxW, g_remuxH);
+    /* WriteLog("[USM] vfile: plan %s frames=%zu codec=%d %ux%u\n",
+             usmPath, g_remuxFrames.size(), g_remuxCodec, g_remuxW, g_remuxH) */;
     const bool ok = mkvBuildAndWrite(f, &b->plan);
     g_remuxFrames.clear();
     if (!ok) {
         usmFileClose(f);
         return false;
     }
-    WriteLog("[USM] vfile: plan ok size=%llu pieces=%zu meta=%zu\n",
+    /* WriteLog("[USM] vfile: plan ok size=%llu pieces=%zu meta=%zu\n",
              (unsigned long long)b->plan.size, b->plan.pieces.size(),
-             b->plan.meta.size());
+             b->plan.meta.size()) */;
     return true;
 }
 
@@ -1761,8 +1761,8 @@ static bool vfileReadAt(VBundle* b, uint64_t off, void* dst, size_t n) {
             }
             free(src);
         } else if (!usmFileRead(&b->src, q.a + delta, out, take)) {
-            WriteLog("[USM] vfile: source read failed at %llu+%zu\n",
-                     (unsigned long long)(q.a + delta), take);
+            /* WriteLog("[USM] vfile: source read failed at %llu+%zu\n",
+                     (unsigned long long)(q.a + delta), take) */;
             return false;
         }
         out += take;
@@ -1853,7 +1853,7 @@ uint32_t vfileOpenFileImpl(VOpenFileFn orig, void* outHandle,
     // source here.
     UsmSource src;
     if (!resolveUsmSource(path, &src)) {
-        WriteLog("[USM] vfile: no USM behind %s\n", path);
+        /* WriteLog("[USM] vfile: no USM behind %s\n", path) */;
         return r;
     }
 
@@ -1861,7 +1861,7 @@ uint32_t vfileOpenFileImpl(VOpenFileFn orig, void* outHandle,
     // file, and this handle is what identifies the source below.
     UsmFile f;
     if (!usmFileOpen(src.readPath, &f)) {
-        WriteLog("[USM] vfile: cannot open %s\n", src.readPath);
+        /* WriteLog("[USM] vfile: cannot open %s\n", src.readPath) */;
         return r;
     }
     const int64_t  size     = f.size;
@@ -1888,7 +1888,7 @@ uint32_t vfileOpenFileImpl(VOpenFileFn orig, void* outHandle,
     }
 
     if (b) {
-        WriteLog("[USM] vfile: %s shares the open %s\n", path, b->usmPath);
+        /* WriteLog("[USM] vfile: %s shares the open %s\n", path, b->usmPath) */;
         usmFileClose(&f);                 // our second handle is not needed
     } else {
         b = static_cast<VBundle*>(malloc(sizeof(VBundle)));
@@ -1923,9 +1923,9 @@ uint32_t vfileOpenFileImpl(VOpenFileFn orig, void* outHandle,
             vfileUnlock();
         }
         if (cached) {
-            WriteLog("[USM] vfile: plan cache hit %s size=%llu pieces=%zu\n",
+            /* WriteLog("[USM] vfile: plan cache hit %s size=%llu pieces=%zu\n",
                      src.readPath, (unsigned long long)b->plan.size,
-                     b->plan.pieces.size());
+                     b->plan.pieces.size()) */;
         } else {
             // Nothing here is reusable, so let the held entry go before the new
             // plan is built: that is what stops a plan per movie served from
@@ -1946,9 +1946,9 @@ uint32_t vfileOpenFileImpl(VOpenFileFn orig, void* outHandle,
     const uint64_t token = vfileInstall(b);
     std::memset(outHandle, 0, sizeof(uint64_t));
     std::memcpy(outHandle, &token, sizeof(uint64_t));
-    WriteLog("[USM] vfile: serving %s out of %s token=0x%llx size=%llu\n",
+    /* WriteLog("[USM] vfile: serving %s out of %s token=0x%llx size=%llu\n",
              path, b->usmPath, (unsigned long long)token,
-             (unsigned long long)b->plan.size);
+             (unsigned long long)b->plan.size) */;
     vfileDrop(b);                         // the slot holds it from here on
     return 0;
 }
@@ -1969,7 +1969,7 @@ uint32_t vfileGetEntryTypeImpl(VEntryTypeFn orig, void* outType,
     // and value belong to the SDK, and this is its own answer.
     const uint32_t r2 = orig(outType, src.readPath);
     if (R_SUCCEEDED(r2)) {
-        WriteLog("[USM] vfile: %s exists as %s\n", path, src.readPath);
+        /* WriteLog("[USM] vfile: %s exists as %s\n", path, src.readPath) */;
     }
     return r2;
 }
@@ -2046,7 +2046,7 @@ void vfileCloseImpl(VCloseFn orig, uint64_t handle) {
     // close by a read or two, and the fs service has never heard of it.  Either
     // way it is answered here; neither reaches the fs.
     if (vfileIsOurToken(handle)) {
-        WriteLog("[USM] vfile: close token 0x%llx\n", (unsigned long long)handle);
+        /* WriteLog("[USM] vfile: close token 0x%llx\n", (unsigned long long)handle) */;
         // The slot stops answering now; the handle is shut and the plan filed
         // once the reads still in flight for it are done.
         vfileRetire(handle);
@@ -2229,7 +2229,7 @@ HOOK_DEFINE_TRAMPOLINE(UsmResolvePathHook) {
         if (!replaceEnginePathExt(path_obj, other)) return resolved;
         const uint64_t swapped = Orig(path_obj);
         if (swapped & 1) {
-            WriteLog("[USM] name rule: %s -> .%s\n", path, other);
+            /* WriteLog("[USM] name rule: %s -> .%s\n", path, other) */;
             return swapped;
         }
 
@@ -2247,7 +2247,7 @@ HOOK_DEFINE_TRAMPOLINE(UsmMovieOpenFileHook) {
         // This hook was moved here from Mode2DNoMV so a single trampoline owns
         // 0x00439FD0; the policy still comes from ShouldBlockMovie().
         if (Mode2DNoMV::ShouldBlockMovie()) {
-            WriteLog("[USM] OPEN blocked (noMV)\n");
+            /* WriteLog("[USM] OPEN blocked (noMV)\n") */;
             return 0;
         }
 
@@ -2264,11 +2264,11 @@ HOOK_DEFINE_TRAMPOLINE(UsmMovieOpenFileHook) {
         char path[1024];
         if (decodeEnginePath(path_arg, path, sizeof(path)) &&
             kUsmRemuxEnabled && isUsmPath(path)) {
-            WriteLog("[USM] OPEN path=%s\n", path);
+            /* WriteLog("[USM] OPEN path=%s\n", path) */;
             if (tryServeUsmMovie(path_arg, path)) {
-                WriteLog("[USM] serve: virtual, renamed to .mp4\n");
+                /* WriteLog("[USM] serve: virtual, renamed to .mp4\n") */;
             } else {
-                WriteLog("[USM] serve: rename to .mp4 failed\n");
+                /* WriteLog("[USM] serve: rename to .mp4 failed\n") */;
             }
         }
         return Orig(this_ptr, path_arg);
@@ -2358,8 +2358,8 @@ namespace {
 
     bool checkPrologue(uintptr_t target, const uint8_t* expected, const char* what) {
         if (std::memcmp(reinterpret_cast<const void*>(target), expected, 8) != 0) {
-            WriteLog("[USM] %s prologue mismatch at %p -- skipped\n", what,
-                     reinterpret_cast<const void*>(target));
+            /* WriteLog("[USM] %s prologue mismatch at %p -- skipped\n", what,
+                     reinterpret_cast<const void*>(target)) */;
             return false;
         }
         return true;
@@ -2371,7 +2371,7 @@ static bool installMultimediaHooks() {
     constexpr uintptr_t kNnFindStringOffset     = 0x00113290;
 
     if (!exl::util::HasModule(exl::util::ModuleIndex::Subsdk1)) {
-        WriteLog("[USM] Subsdk1 missing -- format hook skipped\n");
+        /* WriteLog("[USM] Subsdk1 missing -- format hook skipped\n") */;
         return false;
     }
     const auto& mod = exl::util::GetModuleInfo(exl::util::ModuleIndex::Subsdk1);
@@ -2388,24 +2388,24 @@ static bool installMultimediaHooks() {
     }
     g_origNnGetFileFormat = reinterpret_cast<NnGetFileFormatFn>(exl::hook::Hook(
         reinterpret_cast<void*>(fmt), &NnGetFileFormatHook, true));
-    WriteLog("[USM] GetFileFormat hooked: %p -> %p\n",
+    /* WriteLog("[USM] GetFileFormat hooked: %p -> %p\n",
              reinterpret_cast<const void*>(fmt),
-             reinterpret_cast<const void*>(g_origNnGetFileFormat));
+             reinterpret_cast<const void*>(g_origNnGetFileFormat)) */;
 
     const uintptr_t find = base + kNnFindStringOffset;
     if (checkPrologue(find, kNnFindStringPrologue, "NnMediaData::FindString")) {
         g_origNnFindString = reinterpret_cast<NnFindStringFn>(exl::hook::Hook(
             reinterpret_cast<void*>(find), &NnFindStringHook, true));
-        WriteLog("[USM] FindString hooked: %p -> %p\n",
+        /* WriteLog("[USM] FindString hooked: %p -> %p\n",
                  reinterpret_cast<const void*>(find),
-                 reinterpret_cast<const void*>(g_origNnFindString));
+                 reinterpret_cast<const void*>(g_origNnFindString)) */;
     }
 
     return g_origNnGetFileFormat != nullptr;
 }
 
 void init() {
-    WriteLog("[USM] INIT\n");
+    /* WriteLog("[USM] INIT\n") */;
     installMultimediaHooks();
     UsmResolvePathHook::InstallAtOffset(0x001F3F70);
     UsmMovieOpenFileHook::InstallAtOffset(0x00439FD0);

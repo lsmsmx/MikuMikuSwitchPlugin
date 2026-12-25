@@ -14,6 +14,7 @@
 #include "sound_effects.hpp"
 #include "../diva_nc.hpp"
 #include "../../AutoPlay.hpp"
+#include "../../MotionSlider.hpp"
 
 // Shared frame tracking across modules
 int32_t s_current_hit_frame = 0;
@@ -210,6 +211,9 @@ HOOK_DEFINE_TRAMPOLINE(GetHitStateHook) {
 		int32_t final_hit_state = HitState_None;
 
 		g_current_game = game;
+
+		// Marks gameplay live so MotionSlider only bends the real sticks in-song.
+		MotionSlider::MarkGameplay();
 
 		game_state.Reset();
 		s_current_hit_frame++;

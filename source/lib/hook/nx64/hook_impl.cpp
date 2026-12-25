@@ -598,11 +598,16 @@ namespace exl::hook::nx64 {
 
         u32* rxtrampoline = NULL;
         u32* rwtrampoline = NULL;
-        if (do_trampoline) 
-            R_ABORT_UNLESS(AllocForTrampoline(&rxtrampoline, &rwtrampoline));
+        // DIAG (real HW): never abort on a failed install. Skip just this hook so
+        // the rest of init still runs and the game boots; the skipped hook's
+        // feature is what breaks, which names the culprit on device.
+        if (do_trampoline) {
+            if (AllocForTrampoline(&rxtrampoline, &rwtrampoline) != 0)
+                return 0;
+        }
 
         if (!HookFuncImpl(reinterpret_cast<void*>(hook), reinterpret_cast<void*>(callback), rxtrampoline, rwtrampoline))
-            R_ABORT_UNLESS(exl::result::HookFailed);
+            return 0;
 
         s_HookJit.Flush();
 

@@ -8,6 +8,9 @@
 #include <string>
 
 #include "../nc/diva_nc.hpp"
+#include "../ft_ui/diva_ftui.hpp"
+#include <nn/os.hpp>
+#include "../logger.hpp"
 
 namespace ImGui {
     extern bool g_imguiHasFocus;
@@ -18,11 +21,22 @@ namespace PluginHelpUi {
     static constexpr uintptr_t ADDR_MAIN_MENU_INIT = 0x00815150;
     static constexpr uintptr_t ADDR_MAIN_MENU_DEST = 0x008161b0;
 
+    // PS4/FT main menu = the CS_MENU task (created 0x91470: malloc 0x5820 ->
+    // ctor 0x90000 -> AddTask(obj, "CS_MENU"); destroyed 0x914e0: DelTask +
+    // vtable[1] + clear the singleton). Hook the ctor/destroy exactly like the
+    // NSW pair, so the object and its +0x64 state are tracked the same way.
+    static constexpr uintptr_t ADDR_PS4_MENU_CTOR = 0x00090000;
+    static constexpr uintptr_t ADDR_PS4_MENU_DEST = 0x000914e0;
+
     static constexpr uintptr_t OFFSET_GAME_STATE     = 0x00B2B92640;
     static constexpr uintptr_t OFFSET_GAME_SUB_STATE = 0x00B2B9265C;
 
-    static bool s_isMainMenuActive = false;
-    static uintptr_t s_mainMenuInstance = 0;
+    static bool s_isMainMenuActive = false;      // NSW main menu (init/dest hooks)
+    static uintptr_t s_mainMenuInstance = 0;     // NSW main-menu object
+    static uintptr_t s_ps4MenuInstance = 0;      // PS4/FT menu object (ctor/destroy hooks)
+    static uint64_t  s_ps4GateSince    = 0;      // when the menu became "at rest"
+    static uint64_t  s_ps4HideSince    = 0;      // when it left "at rest"
+    static bool      s_ps4Shown        = false;  // hint currently shown
 
     constexpr float DialogBaseW = 780.0f;
     constexpr float DialogBaseH = 510.0f;
@@ -37,24 +51,65 @@ namespace PluginHelpUi {
     constexpr int TotalPages = 2;
     static int s_currentPage = 0;
 
+    void NotifyMainMenuTask(uintptr_t instance) {
+        s_ps4MenuInstance = instance;
+    }
+
+    void ClearMainMenuTask() {
+        s_ps4MenuInstance = 0;
+        s_animState        = AnimState::Closed;
+        s_animProgress     = 0.0f;
+    }
+
     bool IsMainMenuActive() {
-        if (!s_isMainMenuActive || s_mainMenuInstance == 0) {
+        // PS4/FT: the menu object is alive (ctor/destroy hooks keep it in sync).
+        // State pairs (6/47, 12/32, 6/32) and the item flags (0xa80..) are NOT
+        // "menu at rest" on this build -- every attempt to refine the hide with
+        // them made the hint disappear entirely. Back to the behaviour that
+        // shows correctly; the hide timing stays as it was (a beat late).
+        if (s_ps4MenuInstance != 0) {
+            // The menu Ctrl keeps +0x64 == 2 at rest (1 enter / 2 rest / 4,5,8
+            // press). Timings, in frames at 60 fps: appear 4 frames after the
+            // menu settles, disappear 24 frames after it leaves the rest state.
+            const bool rest = (*reinterpret_cast<int*>(s_ps4MenuInstance + 0x64) == 2);
+            const uint64_t freq = (uint64_t)nn::os::GetSystemTickFrequency();
+            const uint64_t now  = (uint64_t)nn::os::GetSystemTick().GetInt64Value();
+            if (freq == 0 || now == 0) return s_ps4Shown;
+
+            if (rest) {
+                s_ps4HideSince = 0;
+                if (s_ps4GateSince == 0) s_ps4GateSince = now;
+                if (s_ps4Shown) return true;
+                if (now >= s_ps4GateSince && (now - s_ps4GateSince) >= (freq * 4) / 60) {
+                    s_ps4Shown = true;      // ~4 frames after settling
+                    return true;
+                }
+                return false;
+            }
+
+            s_ps4GateSince = 0;
+            if (!s_ps4Shown) return false;
+            if (s_ps4HideSince == 0) s_ps4HideSince = now;
+            if (now >= s_ps4HideSince && (now - s_ps4HideSince) < (freq * 24) / 60) {
+                return true;                // ~24 frames after the press
+            }
+            s_ps4Shown     = false;
+            s_ps4HideSince = 0;
             return false;
         }
 
+        // NSW: its own rule (unchanged).
+        if (!s_isMainMenuActive || s_mainMenuInstance == 0) {
+            return false;
+        }
         int innerState = *reinterpret_cast<int*>(s_mainMenuInstance + 0x64);
         if (innerState != 2) {
             return false;
         }
-
         uintptr_t base = exl::util::GetMainModuleInfo().m_Total.m_Start;
         int curState    = *reinterpret_cast<int*>(base + OFFSET_GAME_STATE);
         int curSubState = *reinterpret_cast<int*>(base + OFFSET_GAME_SUB_STATE);
-        if (curState != 9 || curSubState != 42) {
-            return false;
-        }
-
-        return true;
+        return curState == 9 && curSubState == 42;
     }
 
     bool IsOpen() {
@@ -88,6 +143,33 @@ namespace PluginHelpUi {
         }
     };
 
+    HOOK_DEFINE_TRAMPOLINE(Ps4MenuCtorHook) {
+        static void Callback(uintptr_t self) {
+            NotifyMainMenuTask(self);
+            Orig(self);
+        }
+    };
+
+    // The CS menu singleton lives at [module + 0x4d0ee628] (create stores it,
+    // destroy clears it). Two objects can pass through the same ctor (log:
+    // 0x12aca74000 then 0x12acb83000), so only clear when the one being torn
+    // down is the instance we track -- otherwise the help flickered on for a
+    // frame and vanished again.
+    static uintptr_t CsMenuSingleton() {
+        return *reinterpret_cast<uintptr_t*>(
+            exl::util::GetMainModuleInfo().m_Total.m_Start + 0x4d0ee628);
+    }
+
+    HOOK_DEFINE_TRAMPOLINE(Ps4MenuDestHook) {
+        static void Callback(void) {
+            const uintptr_t dying = CsMenuSingleton();
+            if (dying == 0 || dying == s_ps4MenuInstance) {
+                ClearMainMenuTask();
+            }
+            Orig();
+        }
+    };
+
     HOOK_DEFINE_INLINE(MainMenuDestHook) {
         static void Callback(exl::hook::InlineCtx* ctx) {
             s_mainMenuInstance = 0;
@@ -103,8 +185,11 @@ namespace PluginHelpUi {
         s_animProgress     = 0.0f;
         s_currentPage      = 0;
 
+        // NSW pair (the menu this overlay was written for) and the PS4/FT pair.
         MainMenuInitHook::InstallAtOffset(ADDR_MAIN_MENU_INIT);
         MainMenuDestHook::InstallAtOffset(ADDR_MAIN_MENU_DEST);
+        Ps4MenuCtorHook::InstallAtOffset(ADDR_PS4_MENU_CTOR);
+        Ps4MenuDestHook::InstallAtOffset(ADDR_PS4_MENU_DEST);
     }
 
     void Update() {
@@ -158,6 +243,7 @@ namespace PluginHelpUi {
             { "Hold L3 + R3 + L",        "Screen Dimmer (Smooth Brightness Reduction)" },
             { "Hold L3 + R3 + ZL",       "Memory Scanner (L3 to update)" },
             { "Hold L3 + R3 + Plus",     "FPS Counter Overlay" },
+            { "Hold L3 + Plus",         "Take Native Screenshot" },
 
             { "", "", true },
 
@@ -274,21 +360,24 @@ namespace PluginHelpUi {
             DrawBoldText(drawList, ImVec2(ribbonPos.x + (ribbonW - bTextSz.x) * 0.5f, bTextY), IM_COL32(255, 255, 255, (int)(255.0f * alpha)), bannerTitles[s_currentPage]);
             ImGui::SetWindowFontScale(1.0f);
 
-            const char* leftTag = "Touch / Sensor Supported";
+            const char* leftTag = "Touch / Sensor / Motion Supported";
             ImVec2 leftTagSz = ImGui::CalcTextSize(leftTag);
             float tagY = ribbonPos.y + (ribbonH - leftTagSz.y) * 0.5f;
             DrawBoldText(drawList, ImVec2(center.x + 22.0f * s, tagY), IM_COL32(0, 160, 185, (int)(230.0f * alpha)), leftTag);
 
-            const char* rightTag = "Version 11.0";
+            const char* rightTag = "Version 13.0";
             ImVec2 rightTagSz = ImGui::CalcTextSize(rightTag);
             DrawBoldText(drawList, ImVec2(center.x + curW - 24.0f * s - rightTagSz.x, tagY), IM_COL32(0, 160, 185, (int)(230.0f * alpha)), rightTag);
 
             // 3. Dynamic Vertical Centering of Items List
             auto items = (s_currentPage == 0) ? GetPage1Items() : GetPage2Items();
 
-            float rowH    = (s_currentPage == 0) ? (29.0f * s) : (21.0f * s);
+            // Page 1 carries one more row than the original layout accounted for (the
+    // screenshot entry). 14 items + 2 separators at 29/22.5 overran the ~397*s
+    // space above the footer by ~19px, so rows sit a touch tighter (~21px total).
+            float rowH    = (s_currentPage == 0) ? (27.5f * s) : (21.0f * s);
             float pillW   = (curW - 40.0f * s);
-            float pillH   = (s_currentPage == 0) ? (22.5f * s) : (19.5f * s);
+            float pillH   = (s_currentPage == 0) ? (21.0f * s) : (19.5f * s);
             float keyColW = 210.0f * scale;
 
             float totalListH = 0.0f;

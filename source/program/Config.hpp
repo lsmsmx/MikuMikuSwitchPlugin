@@ -7,6 +7,11 @@ struct Config {
     static bool enableMods;
     static bool enableDebug;
     static bool enableImGUI;
+    // Screenshot file format: "bmp", "png" or "jpg" (top-level key).
+    static std::string screenshotFormat;
+    // JPEG quality (1..100).  100 = JPEG's maximum (4:4:4, near-lossless).
+    // PNG is always zlib-compressed -- lossless either way, so no flag for it.
+    static int screenshotJpegQuality;
     static std::string modsDirectoryPath;
     static std::vector<std::string> priorityPaths;
 
@@ -14,16 +19,25 @@ struct Config {
     static bool enableFtUi;
     static bool enableNewClassics;
 
+    // Display style for the parts that are built before the game loads its own
+    // setting (the boot/title screen). -1 = follow the game's own value.
+    // 0 = FT, 1 = F, 2 = T (the same numbering the theme tables use).
+    static int ftTheme;
+
     // Gameplay
     static std::string challengeTimeMode;
     static bool removeWatermarks;
     static bool disableHandScaling;
     static bool disableLyrics;
     static bool forceJapanese;
-    static bool forceFtUI;
     static bool ExPatch;
+    static bool restoreCutSongs;
     static bool skipAdv;
     static bool enableTouch;
+    static bool enableMotion;
+    static int skinId;               // AFT skin id to force (0 = off)
+    static bool randomSkin;          // config skin_id == "?" -> pick a random AFT skin on boot
+    static bool aftPvGameUi;         // force FT theme for the in-song HUD layers (AFT UI)
     static bool enableKeyboard;
     static int bgmBoost;
     static int btnBoost;
@@ -98,4 +112,5 @@ struct Config {
     static uint32_t refractH;
 
     static bool init();
+    static void save();
 };

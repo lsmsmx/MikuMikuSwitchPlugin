@@ -4,6 +4,7 @@
 #include "fs.hpp"
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <string>
 #include <algorithm>
 #include <nn/os.hpp>
@@ -28,6 +29,107 @@
 #define ADDR_PATCH_NOP_2            FIX(0x003354C4)
 
 namespace DebugMode {
+
+// The game's own "play NAME in SCENE" helper (0x21f790): DT_AET (state 3 /
+// sub 15) and the rest of the DT_* family ask for sets the modded asset files
+// no longer ship; FindSceneEntry answers with its DEFAULT entry (packed id at
+// +0x18 == 0) and CreateLayer ABORTS the process. Guard: a not-loaded scene
+// fails the play instead of killing the game. Lives HERE (not in mod_ft) so
+// the debug screens work with ft_ui disabled, where mod_ft never runs.
+typedef int32_t *(*FindSceneEntryAetT)(uint64_t mgr, int32_t sceneId);
+
+static bool IsAetSceneLoaded(int32_t sceneId) {
+    const uint64_t base = exl::util::GetMainModuleInfo().m_Total.m_Start;
+    const uint64_t mgr  = *reinterpret_cast<const uint64_t *>(base + 0xCDF520);
+    const uint64_t mgr2 = *reinterpret_cast<const uint64_t *>(base + 0xCDF700);
+    if (mgr == 0 || mgr2 == 0) return false;
+
+    auto FindSceneEntryAet = reinterpret_cast<FindSceneEntryAetT>(base + 0x001E26C0);
+    int32_t *e = FindSceneEntryAet(mgr, sceneId);
+    if (e == nullptr) return false;
+
+    const uint32_t packed = *reinterpret_cast<const uint32_t *>(
+        reinterpret_cast<const uint8_t *>(e) + 0x18);
+    if (packed == 0) return false;
+
+    const int32_t targetSet = static_cast<int32_t>(packed >> 16);
+    const uint32_t sceneIdx = packed & 0xFFFF;
+
+    const uintptr_t endNode = static_cast<uintptr_t>(mgr2) + 0x70;
+    uintptr_t cur = *reinterpret_cast<const uintptr_t *>(endNode);
+    uintptr_t cand = endNode;
+
+    while (cur != 0) {
+        const int32_t key = *reinterpret_cast<const int32_t *>(cur + 0x20);
+        if (key < targetSet) {
+            cur = *reinterpret_cast<const uintptr_t *>(cur + 0x08);
+        } else {
+            cand = cur;
+            cur = *reinterpret_cast<const uintptr_t *>(cur + 0x00);
+        }
+    }
+
+    if (cand == endNode) return false;
+    if (*reinterpret_cast<const int32_t *>(cand + 0x20) != targetSet) return false;
+
+    const uintptr_t setObj = cand + 0x28;
+    const uintptr_t scenes = *reinterpret_cast<const uintptr_t *>(setObj + 0x10);
+    const uint32_t sceneCount = *reinterpret_cast<const uint32_t *>(setObj + 0x18);
+    if (scenes == 0 || sceneIdx >= sceneCount) return false;
+
+    const uintptr_t scenePtr = *reinterpret_cast<const uintptr_t *>(
+        scenes + static_cast<uint64_t>(sceneIdx) * 8);
+    return scenePtr != 0;
+}
+
+HOOK_DEFINE_TRAMPOLINE(AetPlayGuardHook) {
+    static uint64_t Callback(uint64_t nameStr, int32_t sceneId, uint32_t action) {
+        if (!IsAetSceneLoaded(sceneId)) {
+            return 0;
+        }
+        return Orig(nameStr, sceneId, action);
+    }
+};
+
+// 0x0021f6b0 -> FUN_001dfff0 (float)
+HOOK_DEFINE_TRAMPOLINE(AetGetFloat1GuardHook) {
+    static float Callback(int32_t sceneId) {
+        if (!IsAetSceneLoaded(sceneId)) {
+            return 0.0f;
+        }
+        return Orig(sceneId);
+    }
+};
+
+// 0x0021f6e0 -> FUN_001e0040 (float)
+HOOK_DEFINE_TRAMPOLINE(AetGetFloat2GuardHook) {
+    static float Callback(int32_t sceneId) {
+        if (!IsAetSceneLoaded(sceneId)) {
+            return 0.0f;
+        }
+        return Orig(sceneId);
+    }
+};
+
+// 0x0021f710 -> FUN_001e0090 (float)
+HOOK_DEFINE_TRAMPOLINE(AetGetLayerUnkGuardHook) {
+    static float Callback(int32_t sceneId, uint64_t arg2) {
+        if (!IsAetSceneLoaded(sceneId)) {
+            return 0.0f;
+        }
+        return Orig(sceneId, arg2);
+    }
+};
+
+// 0x0021f750 (GetLayerFrame) -> FUN_001e0170 (float)
+HOOK_DEFINE_TRAMPOLINE(AetGetLayerFrameGuardHook) {
+    static float Callback(int32_t sceneId, uint64_t arg2) {
+        if (!IsAetSceneLoaded(sceneId)) {
+            return -1.0f;
+        }
+        return Orig(sceneId, arg2);
+    }
+};
 
     bool g_DebugModeEnabled = false;
 
@@ -74,7 +176,11 @@ namespace DebugMode {
     }
 
     void ProcessDebugInputs() {
-        if (ImGui::g_isMenuOpen && ImGui::g_imguiHasFocus) {
+        // Suppress the game debug cursor whenever an imgui window owns the screen.
+        // Previously this only checked g_isMenuOpen, so a motion/wind sub-window left
+        // open after the main window was closed (its X does not clear g_imguiHasFocus)
+        // let the game cursor move together with the imgui cursor.
+        if (ImGui::g_isFullWindowOpen && ImGui::g_imguiHasFocus) {
             return;
         }
 
@@ -306,6 +412,14 @@ namespace DebugMode {
 
     void Init() {
         if (!Config::enableDebug) return;
+
+        // DT_AET / DT_* screens must not Abort on a set the mod pack lacks --
+        // installed here so it works with ft_ui disabled too.
+        AetPlayGuardHook::InstallAtOffset(0x0021F790);
+        AetGetFloat1GuardHook::InstallAtOffset(0x0021F6B0);
+        AetGetFloat2GuardHook::InstallAtOffset(0x0021F6E0);
+        AetGetLayerUnkGuardHook::InstallAtOffset(0x0021F710);
+        AetGetLayerFrameGuardHook::InstallAtOffset(0x0021F750);
 
         EngineUpdateTickHook::InstallAtOffset(ADDR_ENGINE_UPDATE_TICK);
         DwScrollableGetBoundingBoxHook::InstallAtOffset(ADDR_BOUNDING_BOX);

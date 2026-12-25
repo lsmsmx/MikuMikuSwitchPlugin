@@ -23,8 +23,14 @@ namespace nvn_hooks {
         using NvnCommandBufferInitializeFn  = PFNNVNCOMMANDBUFFERINITIALIZEPROC;
         using NvnWindowBuilderSetTexturesFn = PFNNVNWINDOWBUILDERSETTEXTURESPROC;
         using NvnWindowSetCropFn            = PFNNVNWINDOWSETCROPPROC;
+        using NvnWindowAcquireTextureFn     = PFNNVNWINDOWACQUIRETEXTUREPROC;
+        using NvnTextureInitializeFn        = PFNNVNTEXTUREINITIALIZEPROC;
+        using RegisterTextureFn             = PFNNVNTEXTUREPOOLREGISTERTEXTUREPROC;
+        using SetTexturePoolFn              = PFNNVNCOMMANDBUFFERSETTEXTUREPOOLPROC;
+        using BindTextureFn                 = PFNNVNCOMMANDBUFFERBINDTEXTUREPROC;
 
         PresentCallback g_on_present = nullptr;
+        PresentCallback g_on_present_always = nullptr;
 
         NvnDeviceGetProcAddressFn    g_orig_get_proc           = nullptr;
         NvnQueuePresentTextureFn     g_orig_present            = nullptr;
@@ -39,6 +45,17 @@ namespace nvn_hooks {
 
         NvnWindowBuilderSetTexturesFn g_orig_window_builder_set_textures = nullptr;
         NvnWindowSetCropFn            g_orig_window_set_crop             = nullptr;
+        NvnWindowAcquireTextureFn     g_orig_window_acquire              = nullptr;
+        AcquireCallback               g_on_acquire                       = nullptr;
+        NvnTextureInitializeFn        g_orig_texture_init                = nullptr;
+        TextureInitCallback           g_on_texture_init                  = nullptr;
+        RegisterTextureFn             g_orig_reg_tex                     = nullptr;
+        SetTexturePoolFn              g_orig_set_pool                    = nullptr;
+        BindTextureFn                 g_orig_bind_tex                    = nullptr;
+        NVNtexturePool               *g_cur_pool                        = nullptr;
+        RegTexCallback                g_on_reg_tex                       = nullptr;
+        SetPoolCallback               g_on_set_pool                      = nullptr;
+        BindTexCallback               g_on_bind_tex                      = nullptr;
 
         int g_crop_w = 0;
         int g_crop_h = 0;
@@ -57,6 +74,47 @@ namespace nvn_hooks {
             if (g_orig_window_builder_set_textures != nullptr) {
                 g_orig_window_builder_set_textures(builder, num_textures, textures);
             }
+        }
+
+        NVNwindowAcquireTextureResult WindowAcquireTextureHook(NVNwindow *window, NVNsync *sync, int *texture_index) {
+            if (g_orig_window_acquire == nullptr) {
+                return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
+            }
+            NVNwindowAcquireTextureResult r = g_orig_window_acquire(window, sync, texture_index);
+
+            if (g_on_acquire != nullptr && texture_index != nullptr) {
+                const int idx = *texture_index;
+                const nvn::Texture *tex =
+                    (idx >= 0 && idx < g_swapchain_texture_count) ? g_swapchain_textures[idx] : nullptr;
+                g_on_acquire(window, idx, tex);
+            }
+            return r;
+        }
+
+        static NVNboolean TextureInitWrapper(NVNtexture *texture, const NVNtextureBuilder *builder) {
+            NVNboolean r = (g_orig_texture_init != nullptr) ? g_orig_texture_init(texture, builder) : 0;
+            if (g_on_texture_init != nullptr && texture != nullptr) {
+                g_on_texture_init(texture);
+            }
+            return r;
+        }
+
+        void RegisterTexWrapper(const NVNtexturePool *pool, int index, const NVNtexture *tex,
+                                const NVNtextureView *view) {
+            if (g_on_reg_tex != nullptr) g_on_reg_tex(const_cast<NVNtexturePool *>(pool), index, tex);
+            if (g_orig_reg_tex != nullptr) g_orig_reg_tex(pool, index, tex, view);
+        }
+
+        void SetTexPoolWrapper(NVNcommandBuffer *cmd, const NVNtexturePool *pool) {
+            g_cur_pool = const_cast<NVNtexturePool *>(pool);
+            if (g_on_set_pool != nullptr) g_on_set_pool(g_cur_pool);
+            if (g_orig_set_pool != nullptr) g_orig_set_pool(cmd, pool);
+        }
+
+        void BindTexWrapper(NVNcommandBuffer *cmd, NVNshaderStage stage, int index,
+                            NVNtextureHandle handle) {
+            if (g_on_bind_tex != nullptr) g_on_bind_tex(g_cur_pool, (unsigned long long)handle);
+            if (g_orig_bind_tex != nullptr) g_orig_bind_tex(cmd, stage, index, handle);
         }
 
         void WindowSetCropHook(NVNwindow *window, int x, int y, int w, int h) {
@@ -83,6 +141,12 @@ namespace nvn_hooks {
         static void QueuePresentTextureWrapper(NVNqueue *queue, NVNwindow *window, int texture_index) {
             if (g_queue == nullptr && queue != nullptr) {
                 g_queue = queue;
+            }
+
+            // Always-on hooks first: a capture scheduled here must see the game
+            // frame without the ImGui overlay drawn on top of it.
+            if (g_on_present_always != nullptr) {
+                g_on_present_always(queue, window, texture_index);
             }
 
             if (Config::enableImGUI && g_on_present != nullptr) {
@@ -124,6 +188,31 @@ namespace nvn_hooks {
                     return reinterpret_cast<PFNNVNGENERICFUNCPTRPROC>(&WindowSetCropHook);
                 }
 
+                if (std::strcmp(name, "nvnWindowAcquireTexture") == 0) {
+                    g_orig_window_acquire = reinterpret_cast<NvnWindowAcquireTextureFn>(fn);
+                    return reinterpret_cast<PFNNVNGENERICFUNCPTRPROC>(&WindowAcquireTextureHook);
+                }
+
+                if (std::strcmp(name, "nvnTextureInitialize") == 0) {
+                    g_orig_texture_init = reinterpret_cast<NvnTextureInitializeFn>(fn);
+                    return reinterpret_cast<PFNNVNGENERICFUNCPTRPROC>(&TextureInitWrapper);
+                }
+
+                if (std::strcmp(name, "nvnTexturePoolRegisterTexture") == 0) {
+                    g_orig_reg_tex = reinterpret_cast<RegisterTextureFn>(fn);
+                    return reinterpret_cast<PFNNVNGENERICFUNCPTRPROC>(&RegisterTexWrapper);
+                }
+
+                if (std::strcmp(name, "nvnCommandBufferSetTexturePool") == 0) {
+                    g_orig_set_pool = reinterpret_cast<SetTexturePoolFn>(fn);
+                    return reinterpret_cast<PFNNVNGENERICFUNCPTRPROC>(&SetTexPoolWrapper);
+                }
+
+                if (std::strcmp(name, "nvnCommandBufferBindTexture") == 0) {
+                    g_orig_bind_tex = reinterpret_cast<BindTextureFn>(fn);
+                    return reinterpret_cast<PFNNVNGENERICFUNCPTRPROC>(&BindTexWrapper);
+                }
+
                 if (std::strcmp(name, "nvnQueuePresentTexture") == 0) {
                     g_orig_present = reinterpret_cast<NvnQueuePresentTextureFn>(fn);
                     return reinterpret_cast<PFNNVNGENERICFUNCPTRPROC>(&QueuePresentTextureWrapper);
@@ -132,6 +221,13 @@ namespace nvn_hooks {
                 return fn;
             }
         };
+
+        PFNNVNGENERICFUNCPTRPROC RawGetProcAddress(const NVNdevice *device, const char *name) {
+            if (g_hooks_installed) {
+                return DeviceGetProcAddressHook::Orig(device, name);
+            }
+            return (g_orig_get_proc != nullptr) ? g_orig_get_proc(device, name) : nullptr;
+        }
 
     }
 
@@ -156,16 +252,34 @@ namespace nvn_hooks {
         return true;
     }
 
+    auto InstallAlwaysPresent(PresentCallback on_present) -> void {
+        g_on_present_always = on_present;
+    }
+
+    auto InstallAcquireCallback(AcquireCallback cb) -> void {
+        g_on_acquire = cb;
+    }
+
+    auto InstallTextureInitCallback(TextureInitCallback cb) -> void {
+        g_on_texture_init = cb;
+    }
+
+    auto InstallTextureTrace(RegTexCallback reg, SetPoolCallback setpool, BindTexCallback bind) -> void {
+        g_on_reg_tex = reg;
+        g_on_set_pool = setpool;
+        g_on_bind_tex = bind;
+    }
+
     auto LoadCppProcsOnce() -> void {
         if (g_cpp_procs_loaded) {
             return;
         }
-        if (g_device == nullptr || g_orig_get_proc == nullptr) {
+        if (g_device == nullptr || (!g_hooks_installed && g_orig_get_proc == nullptr)) {
             return;
         }
         nvnLoadCPPProcs(
             reinterpret_cast<nvn::Device *>(g_device),
-            reinterpret_cast<nvn::DeviceGetProcAddressFunc>(g_orig_get_proc)
+            reinterpret_cast<nvn::DeviceGetProcAddressFunc>(&RawGetProcAddress)
         );
         g_cpp_procs_loaded = true;
     }
@@ -173,7 +287,9 @@ namespace nvn_hooks {
     auto GetDevice() -> NVNdevice * { return g_device; }
     auto GetQueue() -> NVNqueue * { return g_queue; }
     auto GetCommandBuffer() -> NVNcommandBuffer * { return g_cmd_buf; }
-    auto GetDeviceGetProcAddress() -> PFNNVNDEVICEGETPROCADDRESSPROC { return g_orig_get_proc; }
+    auto GetDeviceGetProcAddress() -> PFNNVNDEVICEGETPROCADDRESSPROC {
+        return g_hooks_installed ? &RawGetProcAddress : g_orig_get_proc;
+    }
 
     auto GetCropWidth() -> int { return g_crop_w; }
     auto GetCropHeight() -> int { return g_crop_h; }

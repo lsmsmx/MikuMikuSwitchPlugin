@@ -4,6 +4,7 @@
 #include <hid.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 #include "FontLoader.hpp"
 #include "keyboard.hpp"
@@ -29,6 +30,7 @@
 #include "nc/ui/customize_sel.hpp"
 
 #include "nvn_hooks.hpp"
+#include "Screenshot.hpp"
 #include "backend/imgui_backend/imgui_impl_nvn.hpp"
 #include "backend/imgui_alloc.hpp"
 
@@ -40,6 +42,7 @@ namespace ImGui {
 
     bool g_isMenuOpen = false;
     bool g_imguiHasFocus = true;
+    bool g_isFullWindowOpen = false;
 
     static float g_cursorX = 640.0f;
     static float g_cursorY = 360.0f;
@@ -57,6 +60,25 @@ namespace ImGui {
         PluginHelpUi::Init();
         Hints::Init();
     }
+}
+
+static bool HasActiveOverlay() {
+    return MemoryScannerUi::g_showWindow ||
+           ResScalerUi::g_showWindow ||
+           PostProcessUi::g_showWindow ||
+           DimOverlay::g_showWindow ||
+           VolumeOverlay::g_showWindow ||
+           VirtualKeyboard::IsVisible() ||
+           SongQuickJump::IsVisible();
+}
+
+static uint32_t GetMainWindowMask() {
+    uint32_t mask = 0;
+    if (ImGui::g_isMenuOpen)                       mask |= (1u << 0);
+    if (MotionPlayerUi::g_showUltimatePlayer)      mask |= (1u << 1);
+    if (MotionPlayerUi::g_showMotionControlWindow) mask |= (1u << 2);
+    if (WindControl::g_showWindow)                 mask |= (1u << 3);
+    return mask;
 }
 
 extern "C" IMNVNFUNC ImGuiIO& nvnImguiGetIO() { return ImGui::GetIO(); }
@@ -142,7 +164,11 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
         menu_hold_timer += dt;
         if (menu_hold_timer >= 0.8f && (menu_hold_timer - dt) < 0.8f) {
             ImGui::g_isMenuOpen = !ImGui::g_isMenuOpen;
-            ImGui::g_imguiHasFocus = ImGui::g_isMenuOpen;
+            if (ImGui::g_isMenuOpen) {
+                ImGui::g_imguiHasFocus = true;
+            } else if (!HasActiveOverlay()) {
+                ImGui::g_imguiHasFocus = false;
+            }
         }
     } else {
         menu_hold_timer = 0.0f;
@@ -265,6 +291,18 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
     }
     s_f10WasDown = isF10Down;
 
+    static uint32_t s_prevMainMask = 0;
+    uint32_t preMainMask = GetMainWindowMask();
+    bool overlayActive = HasActiveOverlay();
+
+    if (!overlayActive) {
+        if ((s_prevMainMask & ~preMainMask) != 0) {
+            ImGui::g_imguiHasFocus = false;
+        } else if (preMainMask == 0 && !CustomizeSelUi::IsOpen() && !PluginHelpUi::IsOpen()) {
+            ImGui::g_imguiHasFocus = false;
+        }
+    }
+
     bool overlayVisible = InputOverlay::IsVisible();
 
     // Check if any plugin UI or overlay is active
@@ -273,9 +311,12 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
         WindControl::g_showWindow || MemoryScannerUi::g_showWindow || ResScalerUi::g_showWindow ||
         PostProcessUi::g_showWindow || CustomizeSelUi::IsOpen() || FpsOverlay::g_showWindow ||
         SongQuickJump::IsVisible() || DimOverlay::g_showWindow || VolumeOverlay::g_showWindow ||
-        PluginHelpUi::IsOpen() || Hints::IsVisible();
+        PluginHelpUi::IsOpen() || Hints::IsVisible() || Screenshot::IsToastActive();
 
     if (!anyUiOpen && !overlayVisible) {
+        ImGui::g_imguiHasFocus = false;
+        ImGui::g_isFullWindowOpen = false;
+        s_prevMainMask = 0;
         MotionPlayerUi::ResetPtrCounter();
         return nullptr;
     }
@@ -384,8 +425,8 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
         ImGui::g_cursorY = std::clamp(ImGui::g_cursorY, 0.0f, screenH);
     }
 
-    bool isFullWindowOpen = ImGui::g_isMenuOpen || MotionPlayerUi::g_showUltimatePlayer ||
-                         MotionPlayerUi::g_showMotionControlWindow || WindControl::g_showWindow;
+    bool isFullWindowOpen = (preMainMask != 0);
+    ImGui::g_isFullWindowOpen = isFullWindowOpen;
 
     bool shouldDrawCursor = false;
     if (ImGui::g_imguiHasFocus && !isTouchActive) {
@@ -444,6 +485,11 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
         // Extra menu
         ExtraMenu::Draw();
 
+        // Screenshot (also L3+R3+Minus while playing)
+        if (ImGui::Button("Take Screenshot", ImVec2(130.0f * scaleY, 0.0f))) {
+            Screenshot::Request();
+        }
+
         ImGui::GetWindowDrawList()->PopClipRect();
         ImGui::End();
     }
@@ -453,23 +499,42 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
     MotionPlayerUi::DrawUltimatePlayerWindow();
     WindControl::DrawWindow();
 
-    // 3. Render All Sub-Overlays
+    // 3. Render All Sub-Overlays.
+    // While the help window is open it owns the screen: none of the game-side
+    // overlays (PV select hints / quick jump / badges) may draw on top of it.
+    const bool helpOpen = PluginHelpUi::IsOpen();
     InputOverlay::Draw();
     MemoryScannerUi::DrawWindow();
     ResScalerUi::DrawWindow();
     PostProcessUi::DrawWindow();
     FpsOverlay::DrawWindow();
-    CustomizeSelUi::Draw();
+    if (!helpOpen) CustomizeSelUi::Draw();
     PluginHelpUi::Draw();
-    SongQuickJump::Draw();
-    DimOverlay::Draw();
-    VolumeOverlay::Draw();
-    Hints::Draw();
+    if (!helpOpen) {
+        SongQuickJump::Draw();
+        DimOverlay::Draw();
+        VolumeOverlay::Draw();
+        Hints::Draw();
+    }
+
+    Screenshot::DrawToast();
 
     VirtualKeyboard::Draw();
 
     ImGui::Render();
     MotionPlayerUi::ResetPtrCounter();
+
+    uint32_t postMainMask = GetMainWindowMask();
+    bool postOverlayActive = HasActiveOverlay();
+    if (!postOverlayActive) {
+        if ((preMainMask & ~postMainMask) != 0) {
+            ImGui::g_imguiHasFocus = false;
+        } else if (postMainMask == 0 && !CustomizeSelUi::IsOpen() && !PluginHelpUi::IsOpen()) {
+            ImGui::g_imguiHasFocus = false;
+        }
+    }
+    ImGui::g_isFullWindowOpen = (postMainMask != 0);
+    s_prevMainMask = postMainMask;
 
     ImDrawData* drawData = ImGui::GetDrawData();
     if (!drawData || drawData->CmdListsCount == 0 || drawData->TotalVtxCount == 0) {

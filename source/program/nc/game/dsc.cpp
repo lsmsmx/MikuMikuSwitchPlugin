@@ -9,6 +9,10 @@
 #include "dsc.hpp"
 #include "ChartRandomizer.hpp"
 
+namespace Mode2DNoMV {
+	void ProcessDsc(PVGamePvData* pv_data);
+}
+
 enum DscState : int32_t
 {
 	DscState_Idle    = 0,
@@ -473,6 +477,7 @@ void RerollDscOnReset(PVGamePvData& pv_data)
     auto data = s_cleanChartData;
     ChartRandomizer::Randomize(data);
     CompileDsc(pv_data, data);
+    Mode2DNoMV::ProcessDsc(&pv_data);
 }
 
 TargetStateEx* g_open_longs[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
@@ -515,6 +520,7 @@ HOOK_DEFINE_TRAMPOLINE(LoadDscCtrlHook) {
 		if (dsc_ready[0] && dsc_ready[1])
 		{
 			MergeDscs(*pv_data);
+			Mode2DNoMV::ProcessDsc(pv_data);
 			if (dsc_state == DscState_Ready)
 				FileFree(&file_handler);
 

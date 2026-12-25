@@ -1,6 +1,7 @@
 #include "MemoryHooks.hpp"
 #include "lib.hpp"
 #include "logger.hpp"
+#include "Config.hpp"
 #include "UsmSupport.hpp"
 #include <cstdio>
 #include <cstdint>
@@ -108,7 +109,8 @@ namespace MemoryHooks {
             WriteLog("[MID ALLOC] [%s] +%.2f KB | Caller: +0x%lx | Ptr: %p | %s\n",
                      op, (double)size / 1024.0, caller, ptr, tag ? tag : "");
             return;
-        }*/
+        }
+*/
     }
 
     // =========================================================================
@@ -144,13 +146,24 @@ namespace MemoryHooks {
     HOOK_DEFINE_TRAMPOLINE(EngineHeapDispatchHook) {
         static void* Callback(uint32_t category, size_t size, const char* tag) {
             uintptr_t caller, parent;
-            GetCallers(caller, parent);
-
-            if (tag != nullptr) {
-                if (strstr(tag, "spr_ps4_cmn.bin") ||
-                    strstr(tag, "aet_ps4_cmn.bin") ||
-                    strstr(tag, "spr_gam_loadsc.bin"))
-                {
+            //GetCallers(caller, parent);
+// EXPERIMENT: with the FT (PS4) UI active, the NSW asset sets are dead weight -- this
+            // measures what denying them buys (OG build reads ~1500 MB free, ftui mod folder
+            // ~1150). Denying an allocation is the same lever the old commented-out block
+            // used for spr_ps4_cmn/aet_ps4_cmn/spr_gam_loadsc.
+            // Only drop the NSW sets when the FT (PS4) UI is what draws the menus;
+            // with ft_ui = false the game still needs them and gets blank screens.
+            if (Config::enableFtUi && tag != nullptr && strstr(tag, "nsw") != nullptr) {
+                return nullptr;
+            }
+            // Mirror of the branch above: the engine requests these PS4 sets even in NSW
+            // mode (verified: ft_ui = false still loads spr_ps4_cmn and free RAM sits at
+            // 2030 instead of 2140), but the NSW UI never draws from them. Deny them only
+            // while the FT UI is off -- the FT UI is the one that needs them.
+            if (!Config::enableFtUi && tag != nullptr) {
+                if (strstr(tag, "spr_ps4_cmn.bin") != nullptr ||
+                    strstr(tag, "aet_ps4_cmn.bin") != nullptr ||
+                    strstr(tag, "spr_gam_loadsc.bin") != nullptr) {
                     return nullptr;
                 }
             }
@@ -160,7 +173,7 @@ namespace MemoryHooks {
                 ptr = SafeRescueSegaPool(ptr, size, 8);
             }
 
-            TraceMemoryOperation("EngineDispatch", ptr, size, caller, parent, tag);
+// TraceMemoryOperation(...) removed: WriteLog on every >=16KB alloc stalled the main thread
             return ptr;
         }
     };
@@ -173,14 +186,14 @@ namespace MemoryHooks {
     HOOK_DEFINE_TRAMPOLINE(SegaAllocRouterHook) {
         static void* Callback(size_t size) {
             uintptr_t caller, parent;
-            GetCallers(caller, parent);
+            //GetCallers(caller, parent);
 
             void* ptr = Orig(size);
             if (!ptr && size > 0) {
                 ptr = SafeRescueSegaPool(ptr, size, 8);
             }
 
-            TraceMemoryOperation("SegaAlloc", ptr, size, caller, parent);
+// TraceMemoryOperation(...) removed: WriteLog on every >=16KB alloc stalled the main thread
             return ptr;
         }
     };
@@ -189,14 +202,14 @@ namespace MemoryHooks {
     HOOK_DEFINE_TRAMPOLINE(SegaVTableAllocHook) {
         static void* Callback(uintptr_t heap_interface, size_t size, size_t p2, uintptr_t p3) {
             uintptr_t caller, parent;
-            GetCallers(caller, parent);
+            //GetCallers(caller, parent);
 
             void* ptr = Orig(heap_interface, size, p2, p3);
             if (!ptr && size > 0) {
                 ptr = SafeRescueSegaPool(ptr, size, 8);
             }
 
-            TraceMemoryOperation("VTableAlloc", ptr, size, caller, parent);
+// TraceMemoryOperation(...) removed: WriteLog on every >=16KB alloc stalled the main thread
             return ptr;
         }
     };
@@ -205,14 +218,14 @@ namespace MemoryHooks {
     HOOK_DEFINE_TRAMPOLINE(SegaMemalignHook) {
         static void* Callback(size_t size, size_t alignment) {
             uintptr_t caller, parent;
-            GetCallers(caller, parent);
+            //GetCallers(caller, parent);
 
             void* ptr = Orig(size, alignment);
             if (!ptr && size > 0) {
                 ptr = SafeRescueSegaPool(ptr, size, alignment);
             }
 
-            TraceMemoryOperation("Memalign", ptr, size, caller, parent);
+// TraceMemoryOperation(...) removed: WriteLog on every >=16KB alloc stalled the main thread
             return ptr;
         }
     };
@@ -221,7 +234,7 @@ namespace MemoryHooks {
     HOOK_DEFINE_TRAMPOLINE(SegaCallocRouterHook) {
         static void* Callback(size_t count, size_t size) {
             uintptr_t caller, parent;
-            GetCallers(caller, parent);
+            //GetCallers(caller, parent);
 
             size_t total = count * size;
             void* ptr = Orig(count, size);
@@ -230,7 +243,7 @@ namespace MemoryHooks {
                 if (ptr) std::memset(ptr, 0, total);
             }
 
-            TraceMemoryOperation("Calloc", ptr, total, caller, parent);
+// TraceMemoryOperation(...) removed: WriteLog on every >=16KB alloc stalled the main thread
             return ptr;
         }
     };
@@ -239,7 +252,7 @@ namespace MemoryHooks {
     HOOK_DEFINE_TRAMPOLINE(SegaReallocRouterHook) {
         static void* Callback(uintptr_t old_ptr, size_t new_size) {
             uintptr_t caller, parent;
-            GetCallers(caller, parent);
+            //GetCallers(caller, parent);
 
             void* ptr = Orig(old_ptr, new_size);
             if (ptr == nullptr && new_size > 0) {
@@ -268,7 +281,7 @@ namespace MemoryHooks {
                 }
             }
 
-            TraceMemoryOperation("Realloc", ptr, new_size, caller, parent);
+// TraceMemoryOperation(...) removed: WriteLog on every >=16KB alloc stalled the main thread
             return ptr;
         }
     };
@@ -291,7 +304,7 @@ namespace MemoryHooks {
                     size_t freedSize = s_StdGetSizeOfFn(srcPool, ptr);
                     if (freedSize >= 1024 * 1024) {
                         uintptr_t caller, parent;
-                        GetCallers(caller, parent);
+                        //GetCallers(caller, parent);
                     }
                 }
             }

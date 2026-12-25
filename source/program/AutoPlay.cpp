@@ -5,6 +5,8 @@
 #include "nc/input.hpp"
 #include "nc/game/target.hpp"
 #include "Sound.hpp"
+#include "MotionSlider.hpp"
+#include "logger.hpp"
 #include <cmath>
 
 namespace AutoPlay {
@@ -47,6 +49,112 @@ void CheckMenuToggle() {
 }
 
 void Update(PVGameArcade* game) {
+    // Read-only: report the nearest due slide's direction to the motion module.
+    // Motion drives the STICK (the engine scores natively) - this doesn't force
+    // any hit, so there is no second score.
+    if (game != nullptr && game->target != nullptr) {
+        bool near = false; int noteIdx = -1;
+        // A slide double is TWO entries sharing the SAME target_index; one half
+        // has hit_state 0 (already being handled). So NO hit_state filter and NO
+        // dedupe by index here - collect every slide entry at its hit (<|0.08|)
+        // and split them by screen x (min -> L stick, max -> R stick).
+        float nx[4]; int dty[4]; int hand[4]; int nn = 0; int tightIdx = -1;
+        bool starTight = false, starDouble = false; int starIdx = -1;
+        for (PvGameTarget* t = game->target; t != nullptr; t = t->next) {
+            const int ty = t->target_type;
+            const bool slide = t->slide_left || t->slide_right || t->slide_chain ||
+                               (ty >= 12 && ty <= 16) || (ty >= 23 && ty <= 24);
+            // Star notes: 37 Star, 39 StarW, 40 ChanceStar, 41/42 LinkStar(End),
+            // 43 StarRush. No direction - hit by a stick flick (L; both for 39/40).
+            const bool star = (ty == 37 || ty == 39 || ty == 40 || ty == 41 || ty == 42 || ty == 43);
+            const float tt = t->flying_time_remaining;
+            if (!((slide || star) && tt < 0.6f && tt > -0.15f)) continue;
+            if (star && !starTight && tt < 0.025f && tt > -0.025f) {
+                // Star cool window is +-0.03 (StarWindow[0]); deflect inside it.
+                starTight = true; starDouble = (ty == 39 || ty == 40); starIdx = t->target_index;
+                if (noteIdx < 0) noteIdx = t->target_index;
+            }
+            if (slide && tt < 0.08f && tt > -0.08f) {
+                // Arm the motion tilt ONLY inside the slide's hit window.  The
+                // old wide window (tt < 0.6) froze the neutral + enabled the
+                // gesture up to half a second early, so a slide deflected the
+                // stick too soon (stars were fine: their own +-0.025 window).
+                near = true;
+                if (noteIdx < 0) noteIdx = t->target_index;
+                // The note TYPE holds the direction; the slide flag says which
+                // HAND (stick) it belongs to (a double is two entries sharing one
+                // target_index: one slide_left, one slide_right).
+                int dt = 0;
+                if (ty == 12 || ty == 15 || ty == 23) dt = -1;
+                else if (ty == 13 || ty == 16 || ty == 24) dt = 1;
+                else if (t->slide_left)  dt = -1;
+                else if (t->slide_right) dt = 1;
+                const int h = t->slide_left ? -1 : (t->slide_right ? 1 : 0);
+                if (dt != 0) {
+                    if (tightIdx < 0) tightIdx = t->target_index;
+                    // The STICK direction (motion mode) is armed only inside the
+                    // tight star-like window so a single flick isn't deflected
+                    // early: the old +-0.08 window drove the stick ~80ms before
+                    // the note and the engine scored it there, while stars (their
+                    // own +-0.025) felt right. Chains/holds keep the wide window
+                    // so a sustained slide stays deflected; AutoPlay mode is left
+                    // exactly as before (it zeroes chainDir and forces the hit).
+                    const bool isChain = t->slide_chain || ty == 15 || ty == 16;
+                    const bool stickNow = isChain || g_enabled ||
+                                          (tt <= 0.025f && tt >= -0.025f);
+                    if (stickNow && nn < 4) {
+                        nx[nn] = t->target_pos.x; dty[nn] = dt; hand[nn] = h; ++nn;
+                    }
+                }
+            }
+        }
+        int chainDir = 0, chainDir2 = 0;
+        if (nn == 1) {
+            chainDir = dty[0];
+        } else if (nn >= 2) {
+            for (int i = 0; i < nn; ++i) {
+                if (hand[i] == -1)      chainDir  = dty[i];   // L hand -> L stick
+                else if (hand[i] == 1)  chainDir2 = dty[i];   // R hand -> R stick
+            }
+            if (chainDir == 0 && chainDir2 == 0) {            // no flags: fall back to x
+                int li = 0, ri = 0;
+                for (int i = 1; i < nn; ++i) {
+                    if (nx[i] < nx[li]) li = i;
+                    if (nx[i] > nx[ri]) ri = i;
+                }
+                if (li == ri) { li = 0; ri = 1; }
+                chainDir = dty[li]; chainDir2 = dty[ri];
+            }
+        }
+        // A star at its hit: flick the stick(s) with no direction (+ is fine).
+        if (nn == 0 && starTight) {
+            chainDir = 1;
+            if (starDouble) chainDir2 = 1;
+            if (tightIdx < 0) tightIdx = starIdx;
+        }
+        MotionSlider::SetStarTap(nn == 0 && starTight);
+        // One gesture per note: when the note being driven changes (a new note
+        // is now at its hit), consume the gesture -> the next needs a fresh tilt
+        // (a double shares one target_index, so its two halves are NOT consumed).
+        static int s_drivenIdx = -1;
+        if (tightIdx >= 0) {
+            if (s_drivenIdx >= 0 && tightIdx != s_drivenIdx) MotionSlider::ConsumeHold();
+            s_drivenIdx = tightIdx;
+        } else {
+            s_drivenIdx = -1;
+        }
+        MotionSlider::SetSlidesNear(near);
+        MotionSlider::SetChainDir(g_enabled ? 0 : chainDir);
+        MotionSlider::SetChainDir2(g_enabled ? 0 : chainDir2);
+        MotionSlider::SetNote(g_enabled ? -1 : noteIdx);
+    } else {
+        MotionSlider::SetSlidesNear(false);
+        MotionSlider::SetChainDir(0);
+        MotionSlider::SetChainDir2(0);
+        MotionSlider::SetStarTap(false);
+        MotionSlider::SetNote(-1);
+    }
+
     if (!g_enabled || !game || !game->target)
         return;
 
@@ -303,10 +411,16 @@ void ProcessSlideHit(
     int32_t* target_index, bool* is_success_note, bool* slide, bool* slide_chain,
     bool* slide_chain_start, bool* slide_chain_max, bool* slide_chain_continues
 ) {
+    // Motion = input only (stick), scored by the engine itself. No force.
     if (!g_enabled || !game || !game->target) return;
+
+    static int32_t s_seen[64]; static int s_seenPos = 0; static bool s_seenInit = false;
+    if (!s_seenInit) { for (int i = 0; i < 64; ++i) s_seen[i] = -1; s_seenInit = true; }
     if (game->target->target_index < s_last_hit_target) {
         s_last_hit_target = -1;
         s_last_hit_target_second = -1;
+        for (int i = 0; i < 64; ++i) s_seen[i] = -1;   // new song
+        s_seenPos = 0;
     }
 
     // Check both target indices to prevent duplicate trigger on paired sliders
@@ -321,13 +435,22 @@ void ProcessSlideHit(
         }
     };
 
+    bool didHit = false;
     for (PvGameTarget* t = game->target; t != nullptr; t = t->next) {
         if (t->hit_state != 21) continue;
         bool is_slide = t->slide_left || t->slide_right || t->slide_chain || (t->target_type >= 12 && t->target_type <= 16) || (t->target_type >= 23 && t->target_type <= 24);
         if (!is_slide) continue;
+        // Motion mode: chains/sliders run natively via the stick, skip them here.
+        if (!g_enabled && (t->slide_chain || t->target_type == 15 || t->target_type == 16)) continue;
+        bool seen = false;
+        for (int i = 0; i < 64; ++i) if (s_seen[i] == t->target_index) { seen = true; break; }
+        if (seen) continue;
 
         if (t->flying_time_remaining <= 0.038f && t->flying_time_remaining >= -0.04f) {
             s_last_hit_target = t->target_index;
+            didHit = true;
+            s_seen[s_seenPos] = t->target_index;
+            s_seenPos = (s_seenPos + 1) & 63;
 
             // Chain slide
             if (t->slide_chain) {
@@ -384,6 +507,9 @@ void ProcessSlideHit(
             break;
         }
     }
+
+    // One gesture per flick: after covering it the held tilt is used up.
+    if (didHit) MotionSlider::ConsumeHold();
 }
 
 void init() {

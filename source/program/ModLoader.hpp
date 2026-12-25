@@ -193,6 +193,8 @@ template <typename Key, typename Value>
 struct libcxx_map {
     using node_type = libcxx_map_node<Key, Value>;
 
+    // 24-byte header confirmed on device: the footer played (id 46) and the game ran on
+    // for many frames with this layout, so begin/root/size is correct for this engine.
     void* begin_node;
     void* root_node;
     size_t size;
@@ -302,9 +304,13 @@ struct libcxx_map {
         size = 0;
     }
 
-    // Safe for repeated invocations on persistent objects
+    // Do NOT free nodes on destruction. Maps that come from the game (AetComposition,
+    // and the five maps inside AetLayerArgs) are OWNED BY THE GAME: our layout is an
+    // interpretation of libc++'s tree, not the object itself. Running clear() here walks
+    // and frees the game's nodes when the stack object goes out of scope -- which is
+    // precisely why the footer died on the last line of CommonMenuDisplay rather than
+    // in the play call.
     ~libcxx_map() {
-        clear();
     }
 };
 
