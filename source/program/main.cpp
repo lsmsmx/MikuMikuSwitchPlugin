@@ -33,6 +33,7 @@
 #include "GamSkin.hpp"
 #include "Screenshot.hpp"
 #include "OpdMakerFix.hpp"
+#include "overlays/CharaScale.hpp"
 #include "overlays/SongQuickJump.hpp"
 #include "overlays/VolumeOverlay.hpp"
 #include "overlays/SaveBackup.hpp"
@@ -120,6 +121,6 @@ extern "C" void exl_main(void* x0, void* x1) {
     BackgroundScaleFix::init();
     TheaterRestoration::init();
     OpdMakerFix::init();
-
+    CharaScaleUi::InstallHooks();
 
 };

@@ -56,6 +56,7 @@ If you enjoy the plugin, you can Support the project to pay off a couple thousan
 - Hand scaling fixed patch, watermarks, lyrics, ExPatch, force japanese
 - AetDB fix port to prevent unnecessary memory allocations
 - SpriteDrawLimit memory allocations fix port for debug mode. AET_DT fixes by guards
+- State Switcher
 - Resolution scaler and Post Processing overlay
 - FPS Counter Overlay
 - Audio Boost
@@ -63,10 +64,10 @@ If you enjoy the plugin, you can Support the project to pay off a couple thousan
 - Bone Control
 - Record/Play recorded motions
 - Input Track Overlay
-- State Switcher
+- Wind Control
+- Chara size modifier
 - Free RAM overlay
 - Ext Savedata backup
-- Wind Control
 - Hints
 
 # Instructions
@@ -109,7 +110,7 @@ Hotkeys:
 - (B/X) — Move Down/Up
 - (L/R) — Zoom Out/In
 - (Hold_Y + L/R) — Roll (lean) Left/Right
-- (Hold_R3) — Speed boost of any camera movement
+- (R3) — One/Two clicks enables boost/slow mode
  _note_: you can still use A button to pause without menu and capture beauty
 
 **Debug Mode**
@@ -167,6 +168,7 @@ Hotkeys:
 - You can load as many recorded anims as you want at the same time but it may break the physics lol so use it with caution. Click "Open Ultimate Motion Player" to select and play motion you recorded (you can rename motions txt files), you can delete the slot or add new one, and of course you can use slider to go between frames. Don't forget to check and uncheck the check mark
 - Motion Control tab offers you a variety of stuff but mostly it's: select a current bone use sliders to rotate and move, there are no specific ways to tell what each index does, it's basically hooking bone matrix update func, but at least i had enough courage to include some useful information about bones
 - Toggling Input Overlay will open a new imgui window that is tied to centered bottom of screen, no user interaction, slight transparency. Tracks all your inputs. Useful for people who records videos. Will look like Nintendo Switch Grip for Joycons. It will use keyboard overlay after you press F10 or L3+R3 second time
+- You can edit chara size on the go when holding L3+R3+L+R. Scales size & shadow map so it looks good. P1-P6 each. Any size.
 - Ext Savedata backup within debug menu
 - Wind Control window with fully customizable control params and saving option
 - Mouse Focus Switch by holding ZR + ZL buttons for 0.5 seconds for quick switch between in-game debug and imgui window

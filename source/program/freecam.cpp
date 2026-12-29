@@ -36,10 +36,23 @@
 #define OFFSET_PAUSE_STATE          0x00BE9B1048
 #define OFFSET_PV_END               0x00B2E1BBCC
 
+// Double-click R3 window (~0.3s at 60 FPS)
+static constexpr int kR3DoubleClickFrames = 18;
+
+enum CamSpeedMode {
+    CAM_SPEED_NORMAL = 0,
+    CAM_SPEED_FAST   = 1,
+    CAM_SPEED_SLOW   = 2,
+};
+
 // Globals
-static bool g_cameraOverwrite      = false;
-static float g_verticalRotation    = 0.0f; // Yaw
-static float g_horizontalRotation  = 0.0f; // Pitch
+static bool         g_cameraOverwrite    = false;
+static CamSpeedMode g_speedMode          = CAM_SPEED_NORMAL;
+static bool         s_r3WasDown          = false;
+static bool         s_r3PendingSingle    = false;
+static int          s_r3ClickTimer       = 0;
+static float        g_verticalRotation   = 0.0f; // Yaw
+static float        g_horizontalRotation = 0.0f; // Pitch
 
 static uint32_t* g_is_play_addr      = nullptr;
 static uint32_t* g_is_pv_addr        = nullptr;
@@ -76,7 +89,6 @@ HOOK_DEFINE_TRAMPOLINE(GetButtonPressedHook) {
 HOOK_DEFINE_TRAMPOLINE(UpdateCameraHook) {
     static void* Callback() {
 
-
         nn::hid::NpadHandheldState state = nn::hid::GetMergedNpadState();
         uint64_t all_buttons = state.buttons;
 
@@ -89,10 +101,34 @@ HOOK_DEFINE_TRAMPOLINE(UpdateCameraHook) {
             f11Held = true;
             g_verticalRotation = 0.0f;
             g_horizontalRotation = 0.0f;
+            g_speedMode = CAM_SPEED_NORMAL;
+            s_r3WasDown = (all_buttons & nn::hid::Button::RStick) != 0;
+            s_r3PendingSingle = false;
+            s_r3ClickTimer = 0;
         }
         if (!toggleBtn && f11Held) f11Held = false;
 
         if (!g_cameraOverwrite) return Orig();
+
+        // Single-click R3: toggle fast mode
+        // Double-click R3: toggle slow mode
+        bool r3Down = (all_buttons & nn::hid::Button::RStick) != 0;
+        bool r3Pressed = r3Down && !s_r3WasDown;
+        s_r3WasDown = r3Down;
+
+        if (s_r3PendingSingle) {
+            if (r3Pressed) {
+                g_speedMode = (g_speedMode == CAM_SPEED_SLOW) ? CAM_SPEED_NORMAL : CAM_SPEED_SLOW;
+                s_r3PendingSingle = false;
+                s_r3ClickTimer = 0;
+            } else if (--s_r3ClickTimer <= 0) {
+                g_speedMode = (g_speedMode == CAM_SPEED_FAST) ? CAM_SPEED_NORMAL : CAM_SPEED_FAST;
+                s_r3PendingSingle = false;
+            }
+        } else if (r3Pressed) {
+            s_r3PendingSingle = true;
+            s_r3ClickTimer = kR3DoubleClickFrames;
+        }
 
         // Memory access
         uintptr_t base = exl::util::GetMainModuleInfo().m_Total.m_Start;
@@ -106,8 +142,17 @@ HOOK_DEFINE_TRAMPOLINE(UpdateCameraHook) {
         float* fov  = (float*)(base + CAM_BSS_FOV);
 
         // Speed
-        bool fast = (all_buttons & nn::hid::Button::RStick);
-        float speed = fast ? 0.5f : 0.1f;
+        float speed     = 0.1f;
+        float rollSpeed = 1.5f;
+        float rotScale  = 1.0f;
+
+        if (g_speedMode == CAM_SPEED_FAST) {
+            speed = 0.5f;
+        } else if (g_speedMode == CAM_SPEED_SLOW) {
+            speed     = 0.02f;
+            rollSpeed = 0.3f;
+            rotScale  = 0.2f;
+        }
 
         // Movement (vX, vZ)
         if (all_buttons & (nn::hid::Button::Up | nn::hid::Button::Down)) {
@@ -125,7 +170,6 @@ HOOK_DEFINE_TRAMPOLINE(UpdateCameraHook) {
 
         // Roll & Zoom
         bool yHeld = (all_buttons & nn::hid::Button::Y);
-        float rollSpeed = 1.5f;
 
         if (yHeld) {
             if (all_buttons & nn::hid::Button::L) *roll += rollSpeed;
@@ -140,8 +184,8 @@ HOOK_DEFINE_TRAMPOLINE(UpdateCameraHook) {
         float rx = ((float)state.analogStickR[0] / 32768.0f);
         float ry = ((float)state.analogStickR[1] / 32768.0f);
 
-        if (std::abs(rx) > 0.1f) g_verticalRotation += rx * 2.0f;
-        if (std::abs(ry) > 0.1f) g_horizontalRotation += ry * (2.0f / 5.0f);
+        if (std::abs(rx) > 0.1f) g_verticalRotation += rx * 2.0f * rotScale;
+        if (std::abs(ry) > 0.1f) g_horizontalRotation += ry * (2.0f / 5.0f) * rotScale;
         g_horizontalRotation = std::clamp(g_horizontalRotation, -75.0f, 75.0f);
 
         // Look At

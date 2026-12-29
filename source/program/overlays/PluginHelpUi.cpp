@@ -241,6 +241,7 @@ namespace PluginHelpUi {
             { "Hold L3 + R3 + ZR",       "Resolution Scaler & PostProcess Tuning" },
             { "Hold L3 + R3 + R",        "Volume Booster (BGM / Buttons / SE up to 500%)" },
             { "Hold L3 + R3 + L",        "Screen Dimmer (Smooth Brightness Reduction)" },
+            { "Hold L3 + R3 + L + R",    "Character Scale Overlay (P1 - P6)" },
             { "Hold L3 + R3 + ZL",       "Memory Scanner (L3 to update)" },
             { "Hold L3 + R3 + Plus",     "FPS Counter Overlay" },
             { "Hold L3 + Plus",         "Take Native Screenshot" },
@@ -266,7 +267,7 @@ namespace PluginHelpUi {
             { "B / X",                   "Move Camera Down / Up (Elevation)" },
             { "L / R",                   "Zoom Out / Zoom In (Field of View)" },
             { "Hold Y + L/R",            "Roll / Lean Camera Left / Right" },
-            { "Hold R3",                 "Speed Boost of Camera Movement" },
+            { "R3",                      "One/Two clicks enables boost/slow mode" },
             { "A (Single Press)",        "Freeze/Pause Scene Without In-Game Menu" },
 
             { "", "", true },
@@ -373,17 +374,18 @@ namespace PluginHelpUi {
             auto items = (s_currentPage == 0) ? GetPage1Items() : GetPage2Items();
 
             // Page 1 carries one more row than the original layout accounted for (the
-    // screenshot entry). 14 items + 2 separators at 29/22.5 overran the ~397*s
-    // space above the footer by ~19px, so rows sit a touch tighter (~21px total).
-            float rowH    = (s_currentPage == 0) ? (27.5f * s) : (21.0f * s);
+            // screenshot entry). 14 items + 2 separators at 29/22.5 overran the ~397*s
+            // space above the footer by ~19px, so rows sit a touch tighter (~21px total).
+            float rowH    = (s_currentPage == 0) ? (25.5f * s) : (21.0f * s);
             float pillW   = (curW - 40.0f * s);
-            float pillH   = (s_currentPage == 0) ? (21.0f * s) : (19.5f * s);
+            float pillH   = (s_currentPage == 0) ? (20.0f * s) : (19.5f * s);
+            float sepH    = (s_currentPage == 0) ? (7.0f * s)  : (8.0f * s);
             float keyColW = 210.0f * scale;
 
             float totalListH = 0.0f;
             for (size_t i = 0; i < items.size(); i++) {
                 if (items[i].isSeparator) {
-                    totalListH += 8.0f * s;
+                    totalListH += sepH;
                 } else {
                     totalListH += (i == items.size() - 1) ? pillH : rowH;
                 }
@@ -400,10 +402,10 @@ namespace PluginHelpUi {
 
             for (size_t i = 0; i < items.size(); i++) {
                 if (items[i].isSeparator) {
-                    float sepY = curY + 3.0f * s;
+                    float sepY = curY + sepH * 0.4f;
                     drawList->AddLine(ImVec2(center.x + 24.0f * s, sepY), ImVec2(center.x + curW - 24.0f * s, sepY),
                                       IM_COL32(0, 180, 200, (int)(180.0f * alpha)), 1.5f);
-                    curY += 8.0f * s;
+                    curY += sepH;
                     continue;
                 }
 

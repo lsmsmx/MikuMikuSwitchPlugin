@@ -107,6 +107,37 @@ uint32_t Config::refractH = 512;
 
 bool Config::enableFtUi = false;
 
+static std::string EscapeTomlString(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (char c : input) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else out += c;
+    }
+    return out;
+}
+
+static bool IsDirectoryEntry(const nn::fs::DirectoryEntry& entry) {
+    // 1. Hardware Switch and Yuzu check (offset 0x301)
+    bool isDir = ((int)entry.m_Type == (int)nn::fs::DirectoryEntryType_Directory);
+
+    // 2. Ryujinx check (offset 0x304)
+    const uint8_t* rawBytes = reinterpret_cast<const uint8_t*>(&entry);
+    if (!isDir && rawBytes[0x304] == (uint8_t)nn::fs::DirectoryEntryType_Directory) {
+        isDir = true;
+    }
+
+    return isDir;
+}
+
+static bool IsValidModDirName(const std::string& name) {
+    return !name.empty() && name != "." && name != ".." && name != "__MACOSX";
+}
+
 static void SaveConfig(const std::string& path) {
     std::string tomlContent = "# =============================================\n";
     tomlContent += "# MikuMikuSwitchPlugin - Global Configuration\n";
@@ -121,7 +152,7 @@ static void SaveConfig(const std::string& path) {
     tomlContent += "priority = [\n";
 
     for (const auto& name : Config::priorityPaths) {
-        tomlContent += "    \"" + name + "\",\n";
+        tomlContent += "    \"" + EscapeTomlString(name) + "\",\n";
     }
     tomlContent += "]\n\n";
 
@@ -282,6 +313,7 @@ static void SaveConfig(const std::string& path) {
     tomlContent += "#   - Hold L3 + R3 + ZL        : Toggle BSS RAM Overlay\n";
     tomlContent += "#   - Hold L3 + R3 + ZR        : Toggle Resolution Scaler & Post Processing Overlay\n";
     tomlContent += "#   - Hold L3 + R3 + '+'       : Toggle FPS Counter Overlay\n";
+    tomlContent += "#   - Hold L3 + R3 + L + R     : Toggle Chara Scale Overlay\n";
     tomlContent += "#   - Hold R3 + '-'            : Native Screenshot\n";
     tomlContent += "#   - L3 (in RAM Overlay)      : Rescan RAM\n";
     tomlContent += "#   - F10                      : Toggle Keyboard Overlay\n";
@@ -296,7 +328,7 @@ static void SaveConfig(const std::string& path) {
     tomlContent += "#   - L + R + Minus            : Toggle Freecam\n";
     tomlContent += "#   - D-Pad                    : Move Forward / Back / Left / Right\n";
     tomlContent += "#   - RStick                   : Rotate Camera (Yaw / Pitch)\n";
-    tomlContent += "#   - Click R3                 : Turbo move speed\n";
+    tomlContent += "#   - Click R3                 : One/Two clicks enables boost/slow mode\n";
     tomlContent += "#   - X / B                    : Up / Down (Elevation)\n";
     tomlContent += "#   - L / R                    : Zoom FOV\n";
     tomlContent += "#   - Hold Y + (L / R)         : Roll Camera (Tilt)\n";
@@ -309,7 +341,7 @@ static void SaveConfig(const std::string& path) {
     tomlContent += "#   - Click L3                 : Toggle Engine Mouse (LStick+Y: Move, ZL/ZR: Clicks)\n";
     tomlContent += "#   - Hold R3 + D-Pad Up/Down  : Select Debug Scene (Press A to load)\n\n";
 
-    
+
     nn::fs::DeleteFile(path.c_str());
     nn::fs::CreateFile(path.c_str(), tomlContent.length());
 
@@ -334,9 +366,20 @@ bool Config::init() {
     if (configExists) {
         int64_t size = 0;
         nn::fs::GetFileSize(&size, h);
-        std::string content(size, '\0');
-        nn::fs::ReadFile(h, 0, content.data(), size);
+        std::string content;
+        if (size > 0) {
+            content.resize(size, '\0');
+            nn::fs::ReadFile(h, 0, content.data(), size);
+        }
         nn::fs::CloseFile(h);
+
+        // Strip UTF-8 BOM if present
+        if (content.size() >= 3 &&
+            static_cast<unsigned char>(content[0]) == 0xEF &&
+            static_cast<unsigned char>(content[1]) == 0xBB &&
+            static_cast<unsigned char>(content[2]) == 0xBF) {
+            content.erase(0, 3);
+        }
 
         auto result = toml::parse(content);
         if (result) {
@@ -464,74 +507,97 @@ bool Config::init() {
         "0100BE300FF62000"  // KR
     };
 
-    std::string atmoPath = "";
+    std::string firstExistingTid = "";
+    std::string firstWithModsDir = "";
+    std::string firstNonEmptyMods = "";
     nn::fs::DirectoryHandle dh;
+
     for (const char* tid : possible_tids) {
         std::string testPath = "ExlSD:/atmosphere/contents/" + std::string(tid);
         if (R_SUCCEEDED(nn::fs::OpenDirectory(&dh, testPath.c_str(), nn::fs::OpenDirectoryMode_Directory))) {
             nn::fs::CloseDirectory(dh);
-            atmoPath = testPath;
-            break;
+            if (firstExistingTid.empty()) firstExistingTid = testPath;
+
+            std::string testMods = testPath + "/romfs/mods";
+            if (R_SUCCEEDED(nn::fs::OpenDirectory(&dh, testMods.c_str(), nn::fs::OpenDirectoryMode_Directory))) {
+                if (firstWithModsDir.empty()) firstWithModsDir = testPath;
+
+                bool hasModDir = false;
+                int64_t tmpCount = 0;
+                nn::fs::DirectoryEntry tmpEntry{};
+                while (R_SUCCEEDED(nn::fs::ReadDirectory(&tmpCount, &tmpEntry, dh, 1)) && tmpCount > 0) {
+                    if (IsDirectoryEntry(tmpEntry) && IsValidModDirName(tmpEntry.m_Name)) {
+                        hasModDir = true;
+                        break;
+                    }
+                    tmpEntry = {};
+                }
+                nn::fs::CloseDirectory(dh);
+
+                if (hasModDir) {
+                    firstNonEmptyMods = testPath;
+                    break;
+                }
+            }
         }
     }
+
+    std::string atmoPath = !firstNonEmptyMods.empty() ? firstNonEmptyMods
+                         : !firstWithModsDir.empty()  ? firstWithModsDir
+                                                      : firstExistingTid;
 
     if (atmoPath.empty()) return true;
 
+    nn::fs::CreateDirectory((atmoPath + "/romfs").c_str());
     modsDirectoryPath = atmoPath + "/romfs/mods";
     nn::fs::CreateDirectory(modsDirectoryPath.c_str());
 
-
     bool configChanged = !configExists;
 
-    if(enableMods) {
+    if (enableMods) {
         // Scan SD card for mods
         std::vector<std::string> modsOnDisk;
+        bool scanSucceeded = false;
         if (R_SUCCEEDED(nn::fs::OpenDirectory(&dh, modsDirectoryPath.c_str(), nn::fs::OpenDirectoryMode_Directory))) {
+            scanSucceeded = true;
             int64_t count = 0;
-            nn::fs::DirectoryEntry entry;
+            nn::fs::DirectoryEntry entry{};
             while (R_SUCCEEDED(nn::fs::ReadDirectory(&count, &entry, dh, 1)) && count > 0) {
-
-                // 1. Hardware Switch and Yuzu check (offset 0x301)
-                bool isDir = ((int)entry.m_Type == (int)nn::fs::DirectoryEntryType_Directory);
-
-                // 2. Ryujinx check (offset 0x304)
-                uint8_t* rawBytes = reinterpret_cast<uint8_t*>(&entry);
-                if (!isDir && rawBytes[0x304] == (uint8_t)nn::fs::DirectoryEntryType_Directory) {
-                    isDir = true;
-                }
-
-                // If it is a directory on any supported platform, append to list
-                if (isDir) {
+                if (IsDirectoryEntry(entry) && IsValidModDirName(entry.m_Name)) {
                     modsOnDisk.push_back(entry.m_Name);
                 }
+                entry = {};
             }
             nn::fs::CloseDirectory(dh);
         }
-        std::sort(modsOnDisk.begin(), modsOnDisk.end());
 
-        std::set<std::string> currentDiskSet(modsOnDisk.begin(), modsOnDisk.end());
-        auto it = priorityPaths.begin();
-        while (it != priorityPaths.end()) {
-            if (currentDiskSet.find(*it) == currentDiskSet.end()) {
-                it = priorityPaths.erase(it);
-                configChanged = true;
-            } else {
-                ++it;
+        if (scanSucceeded) {
+            std::sort(modsOnDisk.begin(), modsOnDisk.end());
+
+            std::set<std::string> currentDiskSet(modsOnDisk.begin(), modsOnDisk.end());
+            auto it = priorityPaths.begin();
+            while (it != priorityPaths.end()) {
+                if (currentDiskSet.find(*it) == currentDiskSet.end()) {
+                    it = priorityPaths.erase(it);
+                    configChanged = true;
+                } else {
+                    ++it;
+                }
             }
-        }
 
-        std::set<std::string> currentPrioritySet(priorityPaths.begin(), priorityPaths.end());
-        for (const auto& modName : modsOnDisk) {
-            if (currentPrioritySet.find(modName) == currentPrioritySet.end()) {
-                priorityPaths.push_back(modName);
-                configChanged = true;
+            std::set<std::string> currentPrioritySet(priorityPaths.begin(), priorityPaths.end());
+            for (const auto& modName : modsOnDisk) {
+                if (currentPrioritySet.find(modName) == currentPrioritySet.end()) {
+                    priorityPaths.push_back(modName);
+                    configChanged = true;
+                }
             }
         }
     }
+
     if (configChanged) {
         SaveConfig(configPath);
     }
 
     return true;
-
 }

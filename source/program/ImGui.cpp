@@ -16,6 +16,7 @@
 #include "overlays/StateSwitcher.hpp"
 #include "overlays/MemoryScannerUi.hpp"
 #include "overlays/ResScalerUI.hpp"
+#include "overlays/CharaScale.hpp"
 #include "overlays/PostProcessUI.hpp"
 #include "overlays/FpsOverlay.hpp"
 #include "overlays/MotionPlayerUi.hpp"
@@ -65,6 +66,7 @@ namespace ImGui {
 static bool HasActiveOverlay() {
     return MemoryScannerUi::g_showWindow ||
            ResScalerUi::g_showWindow ||
+           CharaScaleUi::g_showWindow ||
            PostProcessUi::g_showWindow ||
            DimOverlay::g_showWindow ||
            VolumeOverlay::g_showWindow ||
@@ -226,11 +228,12 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
         fps_hold_timer = 0.0f;
     }
 
-    // Dim Overlay Hotkey: L3 + R3 + L
+    // Dim Overlay Hotkey: L3 + R3 + L (without R)
     static float dim_hold_timer = 0.0f;
     bool isDimCombo = (npad.buttons & nn::hid::Button::LStick) &&
                       (npad.buttons & nn::hid::Button::RStick) &&
-                      (npad.buttons & nn::hid::Button::L);
+                      (npad.buttons & nn::hid::Button::L) &&
+                      !(npad.buttons & nn::hid::Button::R);
 
     if (isDimCombo) {
         dim_hold_timer += dt;
@@ -244,11 +247,12 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
         dim_hold_timer = 0.0f;
     }
 
-    // Volume Overlay Hotkey: L3 + R3 + R
+    // Volume Overlay Hotkey: L3 + R3 + R (without L)
     static float vol_hold_timer = 0.0f;
     bool isVolCombo = (npad.buttons & nn::hid::Button::LStick) &&
                       (npad.buttons & nn::hid::Button::RStick) &&
-                      (npad.buttons & nn::hid::Button::R);
+                      (npad.buttons & nn::hid::Button::R) &&
+                      !(npad.buttons & nn::hid::Button::L);
 
     if (isVolCombo) {
         vol_hold_timer += dt;
@@ -260,6 +264,29 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
         }
     } else {
         vol_hold_timer = 0.0f;
+    }
+
+    // Chara Scale Overlay Hotkey: L3 + R3 + L + R
+    static float chara_scale_hold_timer = 0.0f;
+    bool isCharaScaleCombo = (npad.buttons & nn::hid::Button::LStick) &&
+                             (npad.buttons & nn::hid::Button::RStick) &&
+                             (npad.buttons & nn::hid::Button::L) &&
+                             (npad.buttons & nn::hid::Button::R) &&
+                             !(npad.buttons & nn::hid::Button::ZL) &&
+                             !(npad.buttons & nn::hid::Button::ZR) &&
+                             !(npad.buttons & nn::hid::Button::Plus) &&
+                             !(npad.buttons & nn::hid::Button::Minus);
+
+    if (isCharaScaleCombo) {
+        chara_scale_hold_timer += dt;
+        if (chara_scale_hold_timer >= 0.8f && (chara_scale_hold_timer - dt) < 0.8f) {
+            CharaScaleUi::g_showWindow = !CharaScaleUi::g_showWindow;
+            if (CharaScaleUi::g_showWindow) {
+                ImGui::g_imguiHasFocus = true;
+            }
+        }
+    } else {
+        chara_scale_hold_timer = 0.0f;
     }
 
     // Input Overlay Hotkey: L3 + R3 (without ZL, ZR, L, R, and without Plus)
@@ -305,13 +332,17 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
 
     bool overlayVisible = InputOverlay::IsVisible();
 
+    // Apply character scale overrides every frame even if all ImGui windows are closed
+    CharaScaleUi::Apply();
+
     // Check if any plugin UI or overlay is active
     bool anyUiOpen = ImGui::g_isMenuOpen || VirtualKeyboard::IsVisible() ||
         MotionPlayerUi::g_showUltimatePlayer || MotionPlayerUi::g_showMotionControlWindow ||
         WindControl::g_showWindow || MemoryScannerUi::g_showWindow || ResScalerUi::g_showWindow ||
-        PostProcessUi::g_showWindow || CustomizeSelUi::IsOpen() || FpsOverlay::g_showWindow ||
-        SongQuickJump::IsVisible() || DimOverlay::g_showWindow || VolumeOverlay::g_showWindow ||
-        PluginHelpUi::IsOpen() || Hints::IsVisible() || Screenshot::IsToastActive();
+        CharaScaleUi::g_showWindow || PostProcessUi::g_showWindow || CustomizeSelUi::IsOpen() ||
+        FpsOverlay::g_showWindow || SongQuickJump::IsVisible() || DimOverlay::g_showWindow ||
+        VolumeOverlay::g_showWindow || PluginHelpUi::IsOpen() || Hints::IsVisible() ||
+        Screenshot::IsToastActive();
 
     if (!anyUiOpen && !overlayVisible) {
         ImGui::g_imguiHasFocus = false;
@@ -506,6 +537,7 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
     InputOverlay::Draw();
     MemoryScannerUi::DrawWindow();
     ResScalerUi::DrawWindow();
+    if (!helpOpen) CharaScaleUi::DrawWindow();
     PostProcessUi::DrawWindow();
     FpsOverlay::DrawWindow();
     if (!helpOpen) CustomizeSelUi::Draw();
