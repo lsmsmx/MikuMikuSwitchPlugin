@@ -17,7 +17,7 @@ If you enjoy the plugin, you can Support the project to pay off a couple thousan
 - Full support of mod_ prefix! Making it easy to install mods as on PC
 - FT Restoration (graphic options and stuff) Use with improved shaders (tonemap improved!) from https://github.com/lsmsmx/Megamix-FT_Restoration
 - FULL FT UI (fixed assets on GB)
-- Rewritten memory allocators to prevent from crashing
+- Rewritten memory allocators to prevent from crashing, optimized mem blocks, +96MB
 - 95% New Classics Port (USE ORIGINAL ASSETS FROM PC VERSION)
 - AFT GAM_SKIN Restoration
 - DEBUG AND FREECAM
@@ -67,6 +67,7 @@ If you enjoy the plugin, you can Support the project to pay off a couple thousan
 - Wind Control
 - Chara size modifier
 - Free RAM overlay
+- OPD Helper
 - Ext Savedata backup
 - Hints
 
@@ -173,9 +174,10 @@ Hotkeys:
 - Wind Control window with fully customizable control params and saving option
 - Mouse Focus Switch by holding ZR + ZL buttons for 0.5 seconds for quick switch between in-game debug and imgui window
 - Change Substates within the menu
-- .bss free RAM overlay with update button, enable with holding L3+R3+ZL. Update with L3 while in menu
+- Free CPU&GPU RAM overlay with update button, enable with holding L3+R3+ZL. Update with L3 while in menu
 - Native Screenshots with L3+Plus with notification pop-up
 - New Classics window toggled with ZL in customization menu
+- When entering DT_OPD, extra window will open to help you generate desired OPD and move it to mods.
 - Hints - help window and badges
 
 
@@ -187,6 +189,8 @@ Hotkeys:
 - Fixed by managing to use both pools for any data, saving game from crash
 - spr_ps4_cmn being prevented from loading (when FTUI is disabled), saving 100mb from GPU pool
 - Also fixed stupid SEGA tex_db and obj_db allocation which takes 100+ mbs of RAM for sorting O(MaxID) on PC mods with 7 digit ids
+- Extra 96MB into Large Pool
+- Optimized memory blocks of each shader into one, 1027->250 blocks, 200 mapped
 _remember to optimise mods, and keep in mind that menus take several hundreds mbs on the boot_
 
 

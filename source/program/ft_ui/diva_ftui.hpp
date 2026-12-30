@@ -936,7 +936,7 @@ extern DbPtr<vector<ModuleData>>           modules;
 extern DbPtr<vector<libcxx_string>>        romDirs;
 extern DbPtr<vector<AetDbSceneEntry>>      aetDbScenes;
 
-using AetComposition = libcxx_map<libcxx_string, AetLayoutData>;
+using AetComposition = ScopedLibcxxMap<libcxx_string, AetLayoutData>;
 
 FUNCTION_PTR_H (void *, GetInputState, i32 a1);
 FUNCTION_PTR_H (bool, IsButtonTapped, void *state, Button button, i32 mode);

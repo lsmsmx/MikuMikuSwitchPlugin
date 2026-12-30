@@ -581,12 +581,22 @@ namespace CustomizeSelUi
         }
     };
 
+    HOOK_DEFINE_TRAMPOLINE(TouchSliderCtrlLeakFixHook) {
+        static uint32_t Callback(uintptr_t self) {
+            if (CustomizeSelUi::IsOpen()) {
+                return 0;
+            }
+            return Orig(self);
+        }
+    };
+
     void Init()
     {
         CustomizeSelTaskInitHook::InstallAtOffset(0x778930);
         CustomizeSelTaskCtrlHook::InstallAtOffset(0x778980);
         CustomizeSelTaskDestHook::InstallAtOffset(0x778990);
         CSTopMenuMainCtrlHook::InstallAtOffset(0x7a9370);
+        TouchSliderCtrlLeakFixHook::InstallAtOffset(0x6015b0);
 
         exl::patch::CodePatcher(0x00601eb0).Write<uint32_t>(0x14000028);
     }

@@ -507,7 +507,7 @@ struct AetLayout
 	int32_t unk7C;
 };
 
-using AetComposition = libcxx_map<libcxx_string, AetLayout>;
+using AetComposition = ScopedLibcxxMap<libcxx_string, AetLayout>;
 using AetHandle = int32_t;
 
 // NOTE: Koren named this struct "struc_14" so I have no idea what it's real name is. But PvGameplayInfo sounds fitting.

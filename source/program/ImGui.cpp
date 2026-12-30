@@ -28,6 +28,7 @@
 #include "overlays/Hints.hpp"
 #include "overlays/VirtualKeyboard.hpp"
 #include "overlays/PluginHelpUi.hpp"
+#include "overlays/OpdHelperUi.hpp"
 #include "nc/ui/customize_sel.hpp"
 
 #include "nvn_hooks.hpp"
@@ -80,6 +81,7 @@ static uint32_t GetMainWindowMask() {
     if (MotionPlayerUi::g_showUltimatePlayer)      mask |= (1u << 1);
     if (MotionPlayerUi::g_showMotionControlWindow) mask |= (1u << 2);
     if (WindControl::g_showWindow)                 mask |= (1u << 3);
+    if (OpdHelperUi::g_showWindow)                 mask |= (1u << 4);
     return mask;
 }
 
@@ -338,7 +340,8 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
     // Check if any plugin UI or overlay is active
     bool anyUiOpen = ImGui::g_isMenuOpen || VirtualKeyboard::IsVisible() ||
         MotionPlayerUi::g_showUltimatePlayer || MotionPlayerUi::g_showMotionControlWindow ||
-        WindControl::g_showWindow || MemoryScannerUi::g_showWindow || ResScalerUi::g_showWindow ||
+        WindControl::g_showWindow || OpdHelperUi::g_showWindow ||
+        MemoryScannerUi::g_showWindow || ResScalerUi::g_showWindow ||
         CharaScaleUi::g_showWindow || PostProcessUi::g_showWindow || CustomizeSelUi::IsOpen() ||
         FpsOverlay::g_showWindow || SongQuickJump::IsVisible() || DimOverlay::g_showWindow ||
         VolumeOverlay::g_showWindow || PluginHelpUi::IsOpen() || Hints::IsVisible() ||
@@ -529,6 +532,7 @@ extern "C" IMNVNFUNC ImDrawData* nvnImguiCalc() {
     MotionPlayerUi::DrawMotionControlWindow();
     MotionPlayerUi::DrawUltimatePlayerWindow();
     WindControl::DrawWindow();
+    OpdHelperUi::DrawWindow();
 
     // 3. Render All Sub-Overlays.
     // While the help window is open it owns the screen: none of the game-side

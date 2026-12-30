@@ -694,11 +694,36 @@ struct VPiece {
 };
 
 struct VPlan {
-    bool                 ok;
-    uint64_t             size;
+    bool                 ok{false};
+    uint64_t             size{0};
     std::vector<uint8_t> meta;
     std::vector<VPiece>  pieces;
-    size_t               cursor;   // sequential-read hint into pieces
+    std::atomic<size_t>  cursor{0};   // sequential-read hint into pieces
+
+    VPlan() = default;
+    VPlan(VPlan&& other) noexcept
+        : ok(other.ok),
+          size(other.size),
+          meta(std::move(other.meta)),
+          pieces(std::move(other.pieces)),
+          cursor(other.cursor.load(std::memory_order_relaxed)) {
+        other.ok = false;
+        other.size = 0;
+        other.cursor.store(0, std::memory_order_relaxed);
+    }
+    VPlan& operator=(VPlan&& other) noexcept {
+        if (this != &other) {
+            ok = other.ok;
+            size = other.size;
+            meta = std::move(other.meta);
+            pieces = std::move(other.pieces);
+            cursor.store(other.cursor.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            other.ok = false;
+            other.size = 0;
+            other.cursor.store(0, std::memory_order_relaxed);
+        }
+        return *this;
+    }
 };
 
 struct MkvWriter {
@@ -723,7 +748,7 @@ static bool mkvInitPlan(MkvWriter* w, VPlan* plan) {
     w->pendingKind = 1;
     w->pendingSrcLen = 0;
     plan->size   = 0;
-    plan->cursor = 0;
+    plan->cursor.store(0, std::memory_order_relaxed);
     plan->pieces.clear();
     plan->meta.clear();
     return true;
@@ -933,6 +958,7 @@ static bool h264Prescan(UsmFile* file) {
             const size_t nal = i + sc;
             size_t j = nal + 1, nsc = 0;
             while (j + 3 <= fr.size && !nalStart(buf, fr.size, j, &nsc)) ++j;
+            if (j + 3 > fr.size) j = fr.size;
             const size_t len = j - nal;
             if (len > 0) {
                 const uint8_t t = buf[nal] & 0x1F;
@@ -1479,7 +1505,7 @@ static void planCacheDropLocked() {
     std::vector<uint8_t>().swap(g_planCache.plan.meta);
     g_planCache.plan.ok = false;
     g_planCache.plan.size = 0;
-    g_planCache.plan.cursor = 0;
+    g_planCache.plan.cursor.store(0, std::memory_order_relaxed);
     g_planCache.key[0] = '\0';
     g_planCache.size = 0;
     g_planCache.headHash = 0;
@@ -1630,6 +1656,7 @@ static void vfileDestroy(VBundle* b) {
     // was not cacheable.
     std::vector<VPiece>().swap(b->plan.pieces);
     std::vector<uint8_t>().swap(b->plan.meta);
+    b->~VBundle();
     free(b);
 }
 
@@ -1671,13 +1698,16 @@ static bool vfileBuildPlan(VBundle* b, UsmFile* f, const char* usmPath) {
     if (!parseUsmFileStream(f)) {
         /* WriteLog("[USM] vfile: parse failed %s\n", usmPath) */;
         usmFileClose(f);
-        g_remuxFrames.clear();
+        std::vector<RemuxFrame>().swap(g_remuxFrames);
         return false;
     }
     /* WriteLog("[USM] vfile: plan %s frames=%zu codec=%d %ux%u\n",
              usmPath, g_remuxFrames.size(), g_remuxCodec, g_remuxW, g_remuxH) */;
     const bool ok = mkvBuildAndWrite(f, &b->plan);
-    g_remuxFrames.clear();
+    std::vector<RemuxFrame>().swap(g_remuxFrames);
+    std::vector<uint32_t>().swap(g_h264Sizes);
+    std::vector<uint8_t>().swap(g_h264Keys);
+    std::vector<uint8_t>().swap(g_avcC);
     if (!ok) {
         usmFileClose(f);
         return false;
@@ -1696,7 +1726,7 @@ static bool vfileReadAt(VBundle* b, uint64_t off, void* dst, size_t n) {
     const VPiece* p = b->plan.pieces.data();
     const size_t cnt = b->plan.pieces.size();
 
-    size_t i = b->plan.cursor;
+    size_t i = b->plan.cursor.load(std::memory_order_relaxed);
     if (i >= cnt || p[i].vOff > off) {
         size_t lo = 0, hi = cnt;
         while (lo < hi) {
@@ -1734,6 +1764,7 @@ static bool vfileReadAt(VBundle* b, uint64_t off, void* dst, size_t n) {
                 const size_t nal = i2 + sc;
                 size_t j = nal + 1, nsc = 0;
                 while (j + 3 <= q.srcLen && !nalStart(src, q.srcLen, j, &nsc)) ++j;
+                if (j + 3 > q.srcLen) j = q.srcLen;
                 const size_t len = j - nal;
                 if (len > 0) {
                     // The length prefix and the NAL body are two runs in the
@@ -1771,7 +1802,7 @@ static bool vfileReadAt(VBundle* b, uint64_t off, void* dst, size_t n) {
     }
     // A hint, not state: two readers sharing a bundle may write it in any
     // order, and a wrong cursor only costs the binary search below.
-    b->plan.cursor = i;
+    b->plan.cursor.store(i, std::memory_order_relaxed);
     return true;
 }
 
@@ -1936,13 +1967,14 @@ uint32_t vfileOpenFileImpl(VOpenFileFn orig, void* outHandle,
                 // plan, so let them go with the bundle.
                 std::vector<VPiece>().swap(b->plan.pieces);
                 std::vector<uint8_t>().swap(b->plan.meta);
+                b->~VBundle();
                 free(b);
                 return r;
             }
         }
+        usmFileKeepHandleOnly(&b->src);
     }
 
-    usmFileKeepHandleOnly(&b->src);
     const uint64_t token = vfileInstall(b);
     std::memset(outHandle, 0, sizeof(uint64_t));
     std::memcpy(outHandle, &token, sizeof(uint64_t));

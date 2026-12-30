@@ -2,24 +2,78 @@
 #include "imgui/imgui_nvn.h"
 #include <lib.hpp>
 #include <hid.hpp>
-#include <vector>
 #include <algorithm>
+#include <cstdio>
+#include <cstdint>
+#include <cstddef>
 
 namespace MemoryScannerUi {
 
     bool g_showWindow = false;
 
-    static std::vector<MemoryGap> s_gaps;
-    static float s_totalFreeBssMB = 0.0f;
+    using GetFreeSizeFn = size_t (*)(const void* allocator);
+    using NlaGetIntFn   = int    (*)(const void* allocator);
 
-    static constexpr size_t LIST_FILTER_BYTES = 32 * 1024 * 1024;
-    static constexpr size_t SUM_FILTER_BYTES  = 8  * 1024 * 1024;
+    static GetFreeSizeFn s_GetTotalFreeSizeFn   = nullptr;
+    static GetFreeSizeFn s_GetAllocatableSizeFn = nullptr;
+    static NlaGetIntFn   s_NlaGetTotalFreeFn    = nullptr;
+    static NlaGetIntFn   s_NlaGetAllocatableFn  = nullptr;
+
+    static constexpr uintptr_t OFF_POOL_LARGE = 0x4d0eb000; // 900 MB
+    static constexpr uintptr_t OFF_POOL_SMALL = 0x4d0eb048; // 320 MB
+
+    struct GpuPoolDesc {
+        uintptr_t   offset;
+        int         totalUnits;
+        const char* label;
+    };
+
+    static constexpr GpuPoolDesc kGpuPools[] = {
+        { 0xb2b8ce48, 0x3c000,  "[G0] 60MB GPU"   },
+        { 0xb2b8ceb0, 0x4c8000, "[G1] 1224MB GPU" },
+        { 0xb2b8cf18, 0xe0000,  "[G2] 224MB GPU"  },
+        { 0xb2b8cfe8, 0x6000,   "[G3] 6MB SHDR"   },
+    };
+    static constexpr size_t NUM_GPU_POOLS = sizeof(kGpuPools) / sizeof(kGpuPools[0]);
+
+    struct GpuPoolStat {
+        float freeMB;
+        float maxMB;
+        bool  valid;
+    };
+
+    static GpuPoolStat s_gpuStats[NUM_GPU_POOLS]{};
+    static float s_smallFreeMB = 0.0f;
+    static float s_smallMaxMB  = 0.0f;
+    static float s_largeFreeMB = 0.0f;
+    static float s_largeMaxMB  = 0.0f;
+    static float s_totalFreeMB = 0.0f;
+    static float s_totalCapMB  = 2734.0f;
+    static bool  s_heapValid   = false;
+    static bool  s_gpuAnyValid = false;
+
+    static uint32_t s_totalBlocks  = 0;
+    static uint32_t s_mappedBlocks = 0;
 
     static float s_clickFlashTimer = 0.0f;
-    static bool s_lastL3State = false;
+    static bool  s_lastL3State     = false;
 
     static inline uintptr_t GetMainBase() {
         return exl::util::GetMainModuleInfo().m_Total.m_Start;
+    }
+
+    static uintptr_t ResolveSymbol(const char* sym) {
+        for (int i = static_cast<int>(exl::util::ModuleIndex::Start);
+             i < static_cast<int>(exl::util::ModuleIndex::End); i++) {
+            auto index = static_cast<exl::util::ModuleIndex>(i);
+            if (exl::util::HasModule(index)) {
+                Elf_Sym* symbol = exl::reloc::GetSymbol(index, sym);
+                if (symbol != nullptr) {
+                    return exl::util::GetModuleInfo(index).m_Total.m_Start + symbol->st_value;
+                }
+            }
+        }
+        return 0;
     }
 
     struct SvcMemoryInfo {
@@ -49,93 +103,115 @@ namespace MemoryScannerUi {
         return (uint32_t)x0 == 0;
     }
 
-    void ScanGaps() {
-        s_gaps.clear();
-        s_totalFreeBssMB = 0.0f;
+    static void ScanKernelBlocks() {
+        s_totalBlocks  = 0;
+        s_mappedBlocks = 0;
 
-        uintptr_t base = GetMainBase();
-        uintptr_t scanStart = base;
-        uintptr_t scanEnd   = base + 0xBEA00000;
-
-        const size_t CHUNK_SIZE = 256 * 1024;
-        constexpr size_t WORDS_PER_CHUNK = CHUNK_SIZE / sizeof(uint64_t);
-
-        uintptr_t curStart = 0;
-        size_t curLen = 0;
-
-        uintptr_t addr = scanStart;
-        while (addr < scanEnd) {
+        uint64_t addr = 0;
+        for (uint32_t iter = 0; iter < 200000 && addr < 0x8000000000ULL; iter++) {
             SvcMemoryInfo mem = {};
-            if (!QueryMemorySafe(addr, &mem)) {
-                addr += CHUNK_SIZE;
-                continue;
+            if (!QueryMemorySafe(static_cast<uintptr_t>(addr), &mem) || mem.size == 0) {
+                break;
             }
 
-            if ((mem.perm & 1) == 0) {
-                if (curLen >= SUM_FILTER_BYTES) {
-                    s_totalFreeBssMB += (float)curLen / (1024.0f * 1024.0f);
-                }
-                if (curLen >= LIST_FILTER_BYTES) {
-                    s_gaps.push_back({ curStart - base, (curStart + curLen) - base, curLen, (float)curLen / (1024.0f * 1024.0f) });
-                }
-                curStart = 0;
-                curLen = 0;
-
-                uintptr_t nextAddr = mem.addr + mem.size;
-                addr = (nextAddr > addr) ? nextAddr : (addr + CHUNK_SIZE);
-                continue;
+            s_totalBlocks++;
+            if ((mem.type & 0xFFu) != 0) {
+                s_mappedBlocks++;
             }
 
-            uintptr_t blockEnd = std::min(mem.addr + mem.size, scanEnd);
-
-            while (addr + CHUNK_SIZE <= blockEnd) {
-                const uint64_t* p = reinterpret_cast<const uint64_t*>(addr);
-                bool isZero = true;
-
-                if ((p[0] | p[4096] | p[8192] | p[12288] | p[16384] | p[20480] | p[24576] | p[WORDS_PER_CHUNK - 1]) != 0ULL) {
-                    isZero = false;
-                } else {
-                    for (size_t i = 0; i < WORDS_PER_CHUNK; i += 8) {
-                        uint64_t batch = p[i] | p[i+1] | p[i+2] | p[i+3] | p[i+4] | p[i+5] | p[i+6] | p[i+7];
-                        if (batch != 0ULL) {
-                            isZero = false;
-                            break;
-                        }
-                    }
-                }
-
-                if (isZero) {
-                    if (curStart == 0) curStart = addr;
-                    curLen += CHUNK_SIZE;
-                } else {
-                    if (curLen >= SUM_FILTER_BYTES) {
-                        s_totalFreeBssMB += (float)curLen / (1024.0f * 1024.0f);
-                    }
-                    if (curLen >= LIST_FILTER_BYTES) {
-                        s_gaps.push_back({ curStart - base, (curStart + curLen) - base, curLen, (float)curLen / (1024.0f * 1024.0f) });
-                    }
-                    curStart = 0;
-                    curLen = 0;
-                }
-
-                addr += CHUNK_SIZE;
-            }
-
-            if (addr < blockEnd) {
-                addr = blockEnd;
-            }
-        }
-
-        if (curLen >= SUM_FILTER_BYTES) {
-            s_totalFreeBssMB += (float)curLen / (1024.0f * 1024.0f);
-        }
-        if (curLen >= LIST_FILTER_BYTES) {
-            s_gaps.push_back({ curStart - base, (curStart + curLen) - base, curLen, (float)curLen / (1024.0f * 1024.0f) });
+            uint64_t end = mem.addr + mem.size;
+            if (end <= addr) break;
+            addr = end;
         }
     }
 
+    void ScanGaps() {
+        for (size_t i = 0; i < NUM_GPU_POOLS; i++) s_gpuStats[i] = {};
+        s_smallFreeMB = 0.0f;
+        s_smallMaxMB  = 0.0f;
+        s_largeFreeMB = 0.0f;
+        s_largeMaxMB  = 0.0f;
+        s_totalFreeMB = 0.0f;
+        s_totalCapMB  = 0.0f;
+        s_heapValid   = false;
+        s_gpuAnyValid = false;
+
+        uintptr_t base = GetMainBase();
+
+        if (!s_GetTotalFreeSizeFn) {
+            uintptr_t sym = ResolveSymbol("_ZNK2nn3mem17StandardAllocator16GetTotalFreeSizeEv");
+            if (sym) s_GetTotalFreeSizeFn = reinterpret_cast<GetFreeSizeFn>(sym);
+        }
+        if (!s_GetAllocatableSizeFn) {
+            uintptr_t sym = ResolveSymbol("_ZNK2nn3mem17StandardAllocator18GetAllocatableSizeEv");
+            if (sym) s_GetAllocatableSizeFn = reinterpret_cast<GetFreeSizeFn>(sym);
+        }
+
+        if (s_GetTotalFreeSizeFn) {
+            const void* poolSmall = reinterpret_cast<const void*>(base + OFF_POOL_SMALL);
+            const void* poolLarge = reinterpret_cast<const void*>(base + OFF_POOL_LARGE);
+
+            size_t freeSmall = s_GetTotalFreeSizeFn(poolSmall);
+            size_t freeLarge = s_GetTotalFreeSizeFn(poolLarge);
+            size_t maxSmall  = s_GetAllocatableSizeFn ? s_GetAllocatableSizeFn(poolSmall) : 0;
+            size_t maxLarge  = s_GetAllocatableSizeFn ? s_GetAllocatableSizeFn(poolLarge) : 0;
+
+            constexpr size_t MAX_SANE = 2048ull * 1024 * 1024;
+            if (freeSmall <= MAX_SANE && freeLarge <= MAX_SANE) {
+                s_smallFreeMB = static_cast<float>(freeSmall) / (1024.0f * 1024.0f);
+                s_largeFreeMB = static_cast<float>(freeLarge) / (1024.0f * 1024.0f);
+                s_smallMaxMB  = (maxSmall <= MAX_SANE) ? (static_cast<float>(maxSmall) / (1024.0f * 1024.0f)) : 0.0f;
+                s_largeMaxMB  = (maxLarge <= MAX_SANE) ? (static_cast<float>(maxLarge) / (1024.0f * 1024.0f)) : 0.0f;
+                s_totalFreeMB += s_smallFreeMB + s_largeFreeMB;
+                s_totalCapMB  += 320.0f + 900.0f;
+                s_heapValid = true;
+            }
+        }
+
+        if (!s_NlaGetTotalFreeFn) {
+            uintptr_t sym = ResolveSymbol("_ZNK2nn3mem19NumberLineAllocator16GetTotalFreeSizeEv");
+            if (sym) s_NlaGetTotalFreeFn = reinterpret_cast<NlaGetIntFn>(sym);
+        }
+        if (!s_NlaGetAllocatableFn) {
+            uintptr_t sym = ResolveSymbol("_ZNK2nn3mem19NumberLineAllocator18GetAllocatableSizeEv");
+            if (sym) s_NlaGetAllocatableFn = reinterpret_cast<NlaGetIntFn>(sym);
+        }
+
+        if (s_NlaGetTotalFreeFn) {
+            for (size_t i = 0; i < NUM_GPU_POOLS; i++) {
+                const void* nla = reinterpret_cast<const void*>(base + kGpuPools[i].offset);
+                int f = s_NlaGetTotalFreeFn(nla);
+                int m = s_NlaGetAllocatableFn ? s_NlaGetAllocatableFn(nla) : 0;
+                if (f >= 0 && f <= kGpuPools[i].totalUnits && m >= 0 && m <= f) {
+                    s_gpuStats[i].freeMB = static_cast<float>(f) / 4096.0f;
+                    s_gpuStats[i].maxMB  = static_cast<float>(m) / 4096.0f;
+                    s_gpuStats[i].valid  = true;
+                    s_totalFreeMB += s_gpuStats[i].freeMB;
+                    s_totalCapMB  += static_cast<float>(kGpuPools[i].totalUnits) / 4096.0f;
+                    s_gpuAnyValid = true;
+                }
+            }
+        }
+
+        if (s_totalCapMB == 0.0f) {
+            s_totalCapMB = 2734.0f;
+        }
+
+        ScanKernelBlocks();
+    }
+
     void Init() {
-        s_gaps.clear();
+        for (size_t i = 0; i < NUM_GPU_POOLS; i++) s_gpuStats[i] = {};
+        s_smallFreeMB = 0.0f;
+        s_smallMaxMB  = 0.0f;
+        s_largeFreeMB = 0.0f;
+        s_largeMaxMB  = 0.0f;
+        s_totalFreeMB = 0.0f;
+        s_totalCapMB  = 2734.0f;
+        s_heapValid   = false;
+        s_gpuAnyValid = false;
+        s_totalBlocks = 0;
+        s_mappedBlocks = 0;
         s_clickFlashTimer = 0.0f;
     }
 
@@ -171,9 +247,47 @@ namespace MemoryScannerUi {
         if (ImGui::Begin("###BSSGapsHUDOverlay", nullptr, flags)) {
             ImGui::GetWindowDrawList()->PushClipRectFullScreen();
 
+            const float padX      = 8.0f * s;
+            const float btnW      = 72.0f * s;
+            const float colGap    = 8.0f * s;
+            const float headerW   = ImGui::CalcTextSize("RAM (CPU & GPU Heaps)").x;
+            const float maxLabelW = ImGui::CalcTextSize("[G1] 1224MB GPU").x;
+            const float colX      = padX + maxLabelW + colGap;
+
+            float maxValW = 0.0f;
+            if (!s_heapValid && !s_gpuAnyValid) {
+                maxValW = ImGui::CalcTextSize("Press L3 or click to scan.").x;
+            } else {
+                auto MeasureVal = [&](float f, float m) {
+                    char tmp[32];
+                    std::snprintf(tmp, sizeof(tmp), "%.1f (max %.1f)", f, m);
+                    float w = ImGui::CalcTextSize(tmp).x;
+                    if (w > maxValW) maxValW = w;
+                };
+                if (s_heapValid) {
+                    MeasureVal(s_smallFreeMB, s_smallMaxMB);
+                    MeasureVal(s_largeFreeMB, s_largeMaxMB);
+                }
+                for (size_t i = 0; i < NUM_GPU_POOLS; i++) {
+                    if (s_gpuStats[i].valid) {
+                        MeasureVal(s_gpuStats[i].freeMB, s_gpuStats[i].maxMB);
+                    }
+                }
+            }
+
+            char blocksText[48];
+            std::snprintf(blocksText, sizeof(blocksText), "Blocks: %u (Map: %u)", s_totalBlocks, s_mappedBlocks);
+            float blocksW = ImGui::CalcTextSize(blocksText).x;
+
+            float rightEdge = std::max({
+                (!s_heapValid && !s_gpuAnyValid) ? (padX + maxValW) : (colX + maxValW),
+                padX + headerW + colGap + btnW,
+                padX + blocksW
+            });
+
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(ImVec4(0.28f, 0.88f, 0.83f, 1.0f), "BSS RAM (32MB+ Gaps)");
-            ImGui::SameLine(165.0f * s);
+            ImGui::TextColored(ImVec4(0.28f, 0.88f, 0.83f, 1.0f), "RAM (CPU & GPU Heaps)");
+            ImGui::SameLine(rightEdge - btnW);
 
             bool isFlashing = (s_clickFlashTimer > 0.0f);
             if (isFlashing) {
@@ -181,7 +295,7 @@ namespace MemoryScannerUi {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.45f, 0.43f, 0.95f));
             }
 
-            if (ImGui::Button("Update L3", ImVec2(75.0f * s, 0.0f))) {
+            if (ImGui::Button("Update L3", ImVec2(btnW, 0.0f))) {
                 ScanGaps();
                 s_clickFlashTimer = 0.20f;
             }
@@ -190,20 +304,34 @@ namespace MemoryScannerUi {
                 ImGui::PopStyleColor(1);
             }
 
-            ImGui::Text("Free: %.2f MB | Total: 3050 MB", s_totalFreeBssMB);
+            ImGui::Text("Free: %.2f MB | Total: %.0f MB", s_totalFreeMB, s_totalCapMB);
             ImGui::Separator();
             ImGui::Spacing();
 
-            if (s_gaps.empty()) {
+            if (!s_heapValid && !s_gpuAnyValid) {
                 ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Press L3 or click to scan.");
             } else {
-                for (size_t i = 0; i < s_gaps.size(); i++) {
-                    const auto& g = s_gaps[i];
-                    ImGui::Text("[%02zu] +0x%08lX", i, g.startOffset);
-                    ImGui::SameLine(165.0f * s);
-                    ImGui::TextColored(ImVec4(0.28f, 0.88f, 0.83f, 1.0f), "%.1f MB", g.sizeMB);
+                if (s_heapValid) {
+                    ImGui::Text("[SM] 320MB Heap");
+                    ImGui::SameLine(colX);
+                    ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f), "%.1f (max %.1f)", s_smallFreeMB, s_smallMaxMB);
+
+                    ImGui::Text("[LG] 900MB Heap");
+                    ImGui::SameLine(colX);
+                    ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f), "%.1f (max %.1f)", s_largeFreeMB, s_largeMaxMB);
+                }
+
+                for (size_t i = 0; i < NUM_GPU_POOLS; i++) {
+                    if (!s_gpuStats[i].valid) continue;
+                    ImGui::Text("%s", kGpuPools[i].label);
+                    ImGui::SameLine(colX);
+                    ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.35f, 1.0f), "%.1f (max %.1f)",
+                                       s_gpuStats[i].freeMB, s_gpuStats[i].maxMB);
                 }
             }
+
+            ImGui::Separator();
+            ImGui::TextUnformatted(blocksText);
 
             ImGui::GetWindowDrawList()->PopClipRect();
         }

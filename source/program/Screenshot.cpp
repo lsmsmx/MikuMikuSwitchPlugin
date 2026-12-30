@@ -27,11 +27,11 @@
 // Full-quality frame capture: the swapchain texture is copied to a CPU-readable
 // buffer with our own NVN command buffer (the ImGui backend already proves that
 // submitting a foreign command buffer from the present hook is safe), then
-// written out as a 24bpp BMP. The copy runs before the ImGui overlay is drawn,
-// so the saved image is the game frame without our UI.
+// written out as a 24bpp BMP / RGB8 PNG / 4:4:4 JPEG. The copy runs before the
+// ImGui overlay is drawn, so the saved image is the game frame without our UI.
 //
 // Hotkey: L3 + Plus held 1.1s.
-// Files go to ExlSD:/MikuMikuSwitchPlugin/Screenshots/00001.bmp, 00002.bmp...
+// Files go to ExlSD:/MikuMikuSwitchPlugin/Screenshots/00001.<ext>, 00002.<ext>...
 namespace Screenshot {
 namespace {
 
@@ -70,6 +70,7 @@ bool            s_bufReady   = false;
 // 0 = pool has not been created yet (use kPoolCacheFlags).
 int             s_stagingFlags = 0;
 bool            s_lastCopyLanded = false;
+char            s_captureErr[32] = "";
 
 // One-shot copy-pipeline self test (buffer -> buffer GPU copy + read back).
 int             s_testResult  = -1;   // -1 not run, 1 ok, 0 fail
@@ -263,6 +264,7 @@ void ResolveDir() {
 // 24bpp BMP, bottom-up (positive height). src is tightly packed w*h*4.
 bool WriteBmp(const uint8_t *src, int w, int h, bool srcIsBgra, const char *nameBuf, size_t nameLen) {
     (void)nameLen;
+    if (src == nullptr || w <= 0 || h <= 0) return false;
     const int rowBytes = w * 3;
     const int pad      = (4 - (rowBytes & 3)) & 3;
     const int fileRow  = rowBytes + pad;
@@ -327,23 +329,8 @@ bool WriteBmp(const uint8_t *src, int w, int h, bool srcIsBgra, const char *name
 }
 
 // ---------------------------------------------------------------------------
-// In-memory byte buffer + one-shot file write.  PNG and JPEG are encoded into
-// memory first because nn::fs::CreateFile needs the final size up front (the
-// mod's nn::fs wrapper has no SetFileSize).
+// Helpers for PNG and JPEG output.
 // ---------------------------------------------------------------------------
-struct ByteBuf {
-    uint8_t *d;
-    size_t   cap;
-    size_t   n;
-    bool     ok;
-};
-
-inline void BufPut(ByteBuf &b, const void *src, size_t len) {
-    if (!b.ok || b.n + len > b.cap) { b.ok = false; return; }
-    if (len) memcpy(b.d + b.n, src, len);
-    b.n += len;
-}
-
 static void PutBE32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8);  p[3] = (uint8_t)v;
@@ -383,32 +370,80 @@ static uint32_t Crc32(uint32_t crc, const void *data, size_t len) {
     return ~crc;
 }
 
-static void PngChunk(ByteBuf &b, const char *type, const uint8_t *data, size_t len) {
-    uint8_t lh[8];
-    PutBE32(lh, (uint32_t)len);
-    memcpy(lh + 4, type, 4);
-    BufPut(b, lh, 8);
-    if (len) BufPut(b, data, len);
-    uint32_t crc = Crc32(0, type, 4);
-    if (len) crc = Crc32(crc, data, len);
-    uint8_t c[4];
-    PutBE32(c, crc);
-    BufPut(b, c, 4);
-}
-
+// Streaming PNG writer: compresses row-by-row with deflate() into a linked list
+// of 128 KiB blocks (no 10.5 MB raw buffer, no 10.5 MB compressBound buffer,
+// no giant contiguous realloc, no final file-copy buffer).
 bool WritePng(const uint8_t *src, int w, int h, bool srcIsBgra,
               const char *nameBuf, size_t nameLen) {
     (void)nameLen;
-    if (w <= 0 || h <= 0) return false;
-    const size_t rowRaw = (size_t)w * 3 + 1;   // filter byte + RGB row
-    const size_t rawLen = (size_t)h * rowRaw;
-    uint8_t *raw = (uint8_t *)malloc(rawLen);
-    if (raw == nullptr) return false;
+    if (src == nullptr || w <= 0 || h <= 0) return false;
+
+    constexpr size_t kPngBlkSize = 128u * 1024u;
+    struct PngBlk {
+        PngBlk *next;
+        size_t  len;
+        uint8_t data[kPngBlkSize];
+    };
+
     const size_t stride = (size_t)w * 3;
+    const size_t rowRaw = stride + 1;
+
     uint8_t *rowBuf  = (uint8_t *)malloc(stride);
     uint8_t *prevBuf = (uint8_t *)malloc(stride);
-    if (rowBuf == nullptr || prevBuf == nullptr) { free(raw); free(rowBuf); free(prevBuf); return false; }
-    for (int y = 0; y < h; ++y) {              // PNG is top-down; src is bottom-up
+    uint8_t *filtBuf = (uint8_t *)malloc(rowRaw);
+    PngBlk  *head    = (PngBlk *)malloc(sizeof(PngBlk));
+    if (rowBuf == nullptr || prevBuf == nullptr || filtBuf == nullptr || head == nullptr) {
+        free(rowBuf); free(prevBuf); free(filtBuf); free(head);
+        return false;
+    }
+    head->next = nullptr;
+    head->len  = 0;
+    PngBlk *tail = head;
+
+    auto freeBlocks = [&]() {
+        while (head != nullptr) {
+            PngBlk *nx = head->next;
+            free(head);
+            head = nx;
+        }
+        tail = nullptr;
+    };
+
+    z_stream strm{};
+    if (deflateInit(&strm, 6) != Z_OK) {
+        free(rowBuf); free(prevBuf); free(filtBuf); freeBlocks();
+        return false;
+    }
+
+    size_t totalIdat = 0;
+    bool ok = true;
+
+    auto drain = [&](int flush) -> int {
+        for (;;) {
+            if (tail->len == kPngBlkSize) {
+                PngBlk *nb = (PngBlk *)malloc(sizeof(PngBlk));
+                if (nb == nullptr) { ok = false; return Z_MEM_ERROR; }
+                nb->next = nullptr;
+                nb->len  = 0;
+                tail->next = nb;
+                tail = nb;
+            }
+            const size_t avail = kPngBlkSize - tail->len;
+            strm.next_out  = tail->data + tail->len;
+            strm.avail_out = (uInt)avail;
+            const int rc = deflate(&strm, flush);
+            const size_t wrote = avail - (size_t)strm.avail_out;
+            tail->len += wrote;
+            totalIdat += wrote;
+
+            if (rc == Z_STREAM_END) return rc;
+            if (rc != Z_OK && rc != Z_BUF_ERROR) { ok = false; return rc; }
+            if (flush == Z_NO_FLUSH && strm.avail_in == 0) return rc;
+            if (wrote == 0 && strm.avail_out > 0) { ok = false; return rc; }
+        }
+    };
+
+    for (int y = 0; y < h && ok; ++y) {              // PNG is top-down; src is bottom-up
         const uint8_t *s = src + (size_t)(h - 1 - y) * (size_t)w * 4;
         for (int x = 0; x < w; ++x) {
             rowBuf[x * 3 + 0] = srcIsBgra ? s[2] : s[0];
@@ -441,8 +476,8 @@ bool WritePng(const uint8_t *src, int w, int h, bool srcIsBgra,
             }
             if (bestCost < 0 || cost < bestCost) { bestCost = cost; bestF = f; }
         }
-        uint8_t *o = raw + (size_t)y * rowRaw;
-        *o++ = (uint8_t)bestF;
+        filtBuf[0] = (uint8_t)bestF;
+        uint8_t *o = filtBuf + 1;
         for (size_t i = 0; i < stride; ++i) {
             const int a = (i >= 3) ? rowBuf[i - 3] : 0;
             const int b = prev ? prev[i] : 0;
@@ -461,37 +496,93 @@ bool WritePng(const uint8_t *src, int w, int h, bool srcIsBgra,
             o[i] = (uint8_t)v;
         }
         memcpy(prevBuf, rowBuf, stride);
+
+        strm.next_in  = filtBuf;
+        strm.avail_in = (uInt)rowRaw;
+        drain(Z_NO_FLUSH);
     }
-    free(rowBuf); free(prevBuf);
 
-    // compress2 computes the zlib stream (including Adler-32) internally.
-    const size_t zcap = (size_t)compressBound((uLong)rawLen);
-    uint8_t *z = (uint8_t *)malloc(zcap);
-    if (z == nullptr) { free(raw); return false; }
+    if (ok) {
+        strm.next_in  = nullptr;
+        strm.avail_in = 0;
+        ok = (drain(Z_FINISH) == Z_STREAM_END);
+    }
 
-    uLongf zlen = (uLongf)zcap;
-    const int zrc = compress2(z, &zlen, raw, (uLong)rawLen, 6);
-    free(raw); // free raw before allocating final file buffer to cut peak RAM
-    if (zrc != Z_OK) { free(z); return false; }
+    deflateEnd(&strm);
+    free(rowBuf);
+    free(prevBuf);
+    free(filtBuf);
 
-    const size_t cap = (size_t)zlen + 1024;
-    uint8_t *mem = (uint8_t *)malloc(cap);
-    if (mem == nullptr) { free(z); return false; }
+    if (!ok || totalIdat == 0 || totalIdat > 0xFFFFFFFFull) {
+        freeBlocks();
+        return false;
+    }
 
-    ByteBuf b = { mem, cap, 0, true };
+    // PNG layout: sig(8) + IHDR(25) + IDAT_hdr(8) + IDAT_data(totalIdat) + IDAT_crc(4) + IEND(12)
+    const u64 fileSize = 8u + 25u + 8u + (u64)totalIdat + 4u + 12u;
+
+    char path[192];
+    snprintf(path, sizeof(path), "%s/%s", s_dir, nameBuf);
+    nn::fs::DeleteFile(path);
+    if (R_FAILED(nn::fs::CreateFile(path, (s64)fileSize))) {
+        freeBlocks();
+        return false;
+    }
+
+    nn::fs::FileHandle fh;
+    if (R_FAILED(nn::fs::OpenFile(&fh, path, nn::fs::OpenMode_Write))) {
+        freeBlocks();
+        return false;
+    }
+    const auto opt = nn::fs::WriteOption::CreateOption(nn::fs::WriteOptionFlag_Flush);
+
+    u64 off = 0;
+    auto writeChunk = [&](const void *data, size_t len) -> bool {
+        if (!ok || len == 0) return ok;
+        if (R_FAILED(nn::fs::WriteFile(fh, (s64)off, data, (u64)len, opt))) {
+            ok = false;
+            return false;
+        }
+        off += (u64)len;
+        return true;
+    };
+
     static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
-    BufPut(b, sig, 8);
-    uint8_t ihdr[13];
-    PutBE32(ihdr, (uint32_t)w);
-    PutBE32(ihdr + 4, (uint32_t)h);
-    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;   // RGB8
-    PngChunk(b, "IHDR", ihdr, 13);
-    PngChunk(b, "IDAT", z, (size_t)zlen);
-    free(z);
-    PngChunk(b, "IEND", nullptr, 0);
+    writeChunk(sig, 8);
 
-    const bool ok = b.ok && WriteFileBuffer(nameBuf, mem, b.n);
-    free(mem);
+    uint8_t ihdrChunk[25];
+    PutBE32(ihdrChunk, 13u);
+    memcpy(ihdrChunk + 4, "IHDR", 4);
+    PutBE32(ihdrChunk + 8,  (uint32_t)w);
+    PutBE32(ihdrChunk + 12, (uint32_t)h);
+    ihdrChunk[16] = 8; ihdrChunk[17] = 2; ihdrChunk[18] = 0; ihdrChunk[19] = 0; ihdrChunk[20] = 0;
+    PutBE32(ihdrChunk + 21, Crc32(0, ihdrChunk + 4, 17));
+    writeChunk(ihdrChunk, sizeof(ihdrChunk));
+
+    uint8_t idatHdr[8];
+    PutBE32(idatHdr, (uint32_t)totalIdat);
+    memcpy(idatHdr + 4, "IDAT", 4);
+    writeChunk(idatHdr, sizeof(idatHdr));
+
+    uint32_t idatCrc = Crc32(0, "IDAT", 4);
+    for (PngBlk *b = head; b != nullptr && ok; b = b->next) {
+        if (b->len == 0) continue;
+        idatCrc = Crc32(idatCrc, b->data, b->len);
+        writeChunk(b->data, b->len);
+    }
+
+    uint8_t crcBuf[4];
+    PutBE32(crcBuf, idatCrc);
+    writeChunk(crcBuf, sizeof(crcBuf));
+
+    uint8_t iendChunk[12];
+    PutBE32(iendChunk, 0u);
+    memcpy(iendChunk + 4, "IEND", 4);
+    PutBE32(iendChunk + 8, Crc32(0, "IEND", 4));
+    writeChunk(iendChunk, sizeof(iendChunk));
+
+    nn::fs::CloseFile(fh);
+    freeBlocks();
     return ok;
 }
 
@@ -575,27 +666,33 @@ static bool DecodePng(const uint8_t *file, size_t n, int &w, int &h, uint8_t **r
 
 // ---------------------------------------------------------------------------
 // JPEG via libjpeg-turbo (TurboJPEG), 4:4:4.
+// Uses TJFLAG_BOTTOMUP to read straight from the bottom-up NVN staging buffer
+// without allocating a second full-frame w*h*4 copy (~14.1 MB saved at 2K).
 // ---------------------------------------------------------------------------
 bool WriteJpg(const uint8_t *src, int w, int h, bool srcIsBgra,
               const char *nameBuf, size_t nameLen) {
     (void)nameLen;
-    if (w <= 0 || h <= 0) return false;
-    // TurboJPEG reads top-down; the swapchain rows are bottom-up.
-    uint8_t *top = (uint8_t *)malloc((size_t)w * h * 4);
-    if (top == nullptr) return false;
-    for (int y = 0; y < h; ++y)
-        memcpy(top + (size_t)y * w * 4, src + (size_t)(h - 1 - y) * w * 4, (size_t)w * 4);
+    if (src == nullptr || w <= 0 || h <= 0) return false;
 
     tjhandle hnd = tjInitCompress();
-    if (hnd == nullptr) { free(top); return false; }
+    if (hnd == nullptr) return false;
+
     unsigned char *jbuf = nullptr;
     unsigned long  jlen = 0;
     const int pf = srcIsBgra ? TJPF_BGRA : TJPF_RGBA;
     const int quality = Config::screenshotJpegQuality;
-    const int rc = tjCompress2(hnd, top, w, w * 4, h, pf, &jbuf, &jlen, TJSAMP_444, quality, TJFLAG_FASTDCT);
-    free(top);
+    const int rc = tjCompress2(
+        hnd,
+        const_cast<unsigned char *>(src),
+        w, w * 4, h, pf,
+        &jbuf, &jlen, TJSAMP_444, quality,
+        TJFLAG_FASTDCT | TJFLAG_BOTTOMUP
+    );
     tjDestroy(hnd);
-    if (rc != 0 || jbuf == nullptr) return false;
+    if (rc != 0 || jbuf == nullptr) {
+        if (jbuf != nullptr) tjFree(jbuf);
+        return false;
+    }
     const bool ok = WriteFileBuffer(nameBuf, jbuf, (size_t)jlen);
     tjFree(jbuf);
     return ok;
@@ -683,19 +780,28 @@ bool RunSelfTest(nvn::Queue *queue) {
 constexpr size_t kPoisonLen = 4096;
 static inline uint8_t PoisonByte(size_t i) { return (uint8_t)(i * 73u + 11u); }
 
+static bool FailCapture(const char *reason) {
+    snprintf(s_captureErr, sizeof(s_captureErr), "%s", reason);
+    SetToast("Screenshot FAILED (%s)", s_captureErr);
+    return false;
+}
+
 bool Capture(const nvn::Texture *tex, nvn::Queue *presentQueue) {
-    if (tex == nullptr) return false;
+    s_captureErr[0] = '\0';
+    s_lastCopyLanded = false;
+
+    if (tex == nullptr) return FailCapture("tex=null");
 
     // Copy on the queue that is presenting this very frame: only there is the
     // copy ordered after the engine's render commands.  GetQueue() returns the
     // first queue ever seen, which need not be the one drawing this screen.
     auto *queue = presentQueue;
     if (queue == nullptr) queue = reinterpret_cast<nvn::Queue *>(nvn_hooks::GetQueue());
-    if (queue == nullptr) return false;
+    if (queue == nullptr) return FailCapture("queue=null");
 
     const int w = tex->GetWidth();
     const int h = tex->GetHeight();
-    if (w <= 0 || h <= 0) return false;
+    if (w <= 0 || h <= 0) return FailCapture("bad_size");
 
     const nvn::Format::Enum fmt = (nvn::Format::Enum)tex->GetFormat();
     const bool srcIsBgra = (fmt == nvn::Format::BGRA8) || (fmt == nvn::Format::BGRX8) ||
@@ -704,7 +810,7 @@ bool Capture(const nvn::Texture *tex, nvn::Queue *presentQueue) {
     (void)srcIsRgba;
 
     std::lock_guard<std::mutex> lock(s_gpuMutex);
-    if (!EnsureCmd()) return false;
+    if (!EnsureCmd()) return FailCapture("cmd_init");
 
     // Run the copy self-test first: it decides whether the staging buffer should
     // be host- or driver-allocated.
@@ -712,15 +818,14 @@ bool Capture(const nvn::Texture *tex, nvn::Queue *presentQueue) {
         s_testResult = RunSelfTest(queue) ? 1 : 0;
     }
 
-    if (!EnsureStaging((size_t)w * h * 4)) return false;
+    if (!EnsureStaging((size_t)w * h * 4)) return FailCapture("staging_oom");
 
     nvn::CopyRegion region = { 0, 0, 0, w, h, 1 };
 
     uint8_t *mapped = nullptr;
-    s_lastCopyLanded = false;
     for (int attempt = 0; attempt < 2; ++attempt) {
         mapped = reinterpret_cast<uint8_t *>(s_buf.Map());
-        if (mapped == nullptr) return false;
+        if (mapped == nullptr) return FailCapture("map_null");
         for (size_t i = 0; i < kPoisonLen; ++i) mapped[i] = PoisonByte(i);
 
         s_cmd.AddCommandMemory(&s_cmdPool, 0, kCmdMemSize);
@@ -731,7 +836,7 @@ bool Capture(const nvn::Texture *tex, nvn::Queue *presentQueue) {
         s_cmd.SetCopyRowStride(w * 4);          // explicit tightly-packed stride
         s_cmd.CopyTextureToBuffer(tex, nullptr, &region, s_buf.GetAddress(), nvn::CopyFlags(0));
         const nvn::CommandHandle handle = s_cmd.EndRecording();
-        if (handle == 0) return false;
+        if (handle == 0) return FailCapture("cmd_rec");
         queue->SubmitCommands(1, &handle);
         // Finish (not fence+WaitSync): only this makes the GPU writes CPU-visible
         // on this driver. One-shot stall per screenshot -- acceptable.
@@ -748,7 +853,7 @@ bool Capture(const nvn::Texture *tex, nvn::Queue *presentQueue) {
             // GPU_UNCACHED (copy-engine writes bypass the cache) and retry.
             DestroyStaging();
             s_stagingFlags = kPoolReadbackFlags;
-            if (!EnsureStaging((size_t)w * h * 4)) return false;
+            if (!EnsureStaging((size_t)w * h * 4)) return FailCapture("staging_rb_oom");
         }
     }
     if (!s_lastCopyLanded) return false;    // caller retries on a later present
@@ -770,8 +875,7 @@ bool Capture(const nvn::Texture *tex, nvn::Queue *presentQueue) {
     else                ok = WriteBmp(pixels, w, h, srcIsBgra, name, sizeof(name));
 
     if (!ok) {
-        SetToast("Screenshot FAILED (%s)", name);
-        return false;
+        return FailCapture(name);
     }
 
     ++s_next;
@@ -2032,7 +2136,7 @@ void OnPresent(NVNqueue *nvnQueue, NVNwindow *nvnWindow, int textureIndex) {
             bool retry = false;
             {
                 std::lock_guard<std::mutex> lock(s_reqMutex);
-                if (!s_lastCopyLanded && s_captureRetries < 5) {
+                if (s_captureErr[0] == '\0' && !s_lastCopyLanded && s_captureRetries < 5) {
                     ++s_captureRetries;
                     s_pending          = true;
                     s_pendingSkip      = 0;
@@ -2043,7 +2147,9 @@ void OnPresent(NVNqueue *nvnQueue, NVNwindow *nvnWindow, int textureIndex) {
                     s_captureRetries = 0;
                 }
             }
-            if (!retry) SetToast("Screenshot FAILED (%s)", "capture");
+            if (!retry && s_captureErr[0] == '\0' && !s_lastCopyLanded) {
+                SetToast("Screenshot FAILED (%s)", "gpu_copy");
+            }
         } else {
             std::lock_guard<std::mutex> lock(s_reqMutex);
             s_captureRetries = 0;

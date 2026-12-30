@@ -443,6 +443,7 @@ static uint64_t s_gresTask = 0;
 static uint64_t s_baseTask = 0;
 static int32_t  s_baseId   = 0;
 static int      s_hold     = 0;
+static int      s_outHold  = 0;
 static bool     s_released = false;
 static char     s_baseName[24] = { 0 };
 static bool     s_baseOut  = false;
@@ -450,15 +451,25 @@ static bool     s_baseOut  = false;
 void result_stop_layers() {
 	if (s_baseId != 0) aet::Stop(&s_baseId);
 	if (s_gresTask >= 0x10000ull && s_gresTask < 0x8000000000ull) {
+		*(uint32_t*)(s_gresTask + 0x68) = 0;
 		aet::Stop(reinterpret_cast<int32_t*>(s_gresTask + 0x70));
 		aet::Stop(reinterpret_cast<int32_t*>(s_gresTask + 0x74));
 	}
-	s_gresTask = 0;
-	s_baseTask = 0;
-	s_hold     = 0;
-	s_released = false;
-	s_baseOut  = false;
+	s_gresTask    = 0;
+	s_baseTask    = 0;
+	s_hold        = 0;
+	s_outHold     = 0;
+	s_released    = false;
+	s_baseOut     = false;
+	s_baseName[0] = 0;
 }
+
+HOOK_DEFINE_TRAMPOLINE(UnloadAetSetStopHook) {
+	static void Callback(int32_t id) {
+		if (id == 1241) result_stop_layers();
+		Orig(id);
+	}
+};
 
 HOOK_DEFINE_TRAMPOLINE(GameResultCtrlHook) {
 	static void Callback(uint64_t task) {
@@ -477,6 +488,7 @@ HOOK_DEFINE_TRAMPOLINE(GameResultCtrlHook) {
 
 				s_baseTask = task;
 				s_hold = 0;
+				s_outHold = 0;
 				s_released = false;
 				s_baseOut = false;
 
@@ -502,16 +514,27 @@ HOOK_DEFINE_TRAMPOLINE(GameResultCtrlHook) {
 			}
 		}
 
-		if (st == 9 && s_baseId != 0 && !s_baseOut)
+		if (st == 9 && s_baseId != 0 && !s_baseOut && s_baseName[0] != 0)
 		{
 			s_baseOut = true;
+			s_outHold = 0;
 
-			AetArgs args;
-			((AetArgs*(*)(AetArgs*, uint32_t, const char*, int32_t, int32_t))
-				(base + 0x1db4c0))(&args, 1274, s_baseName, 0x16, (int32_t)AetAction_OutOnce);
-			s_baseId = ((int32_t(*)(AetArgs*, int32_t))(base + 0x21f930))(&args, s_baseId);
+			aet::Stop(&s_baseId);
+			s_baseId = aet::PlayLayer(1274, 0x16, s_baseName, AetAction_OutOnce);
+			*(uint32_t*)(task + 0x68) = static_cast<uint32_t>(s_baseId);
 
 			/* WriteLog("[GRES] base out -> %d\n", s_baseId) */;
+		}
+
+		if (st == 9 && s_baseOut && *(uint32_t*)(task + 0x68) != 0)
+		{
+			s_outHold++;
+			const bool ended = (s_baseId == 0) ||
+				((bool(*)(int32_t))(base + 0x220050))(s_baseId);
+			if (ended || s_outHold >= 90)
+			{
+				*(uint32_t*)(task + 0x68) = 0;
+			}
 		}
 
 		Orig(task);
@@ -581,6 +604,7 @@ void InstallResultPS4Hooks()
 	GameResultFinishedHook::InstallAtOffset(0x006dd1a0);
 	GameResultDispatchHook::InstallAtOffset(0x000e3300);
 	GameResultCtrlHook::InstallAtOffset(0x000e3e50);
+	UnloadAetSetStopHook::InstallAtOffset(0x0021f5f0);
 	ResultLoopPhaseHook::InstallAtOffset(0x00156ee0);
 	StageResultPS4InitHook::InstallAtOffset(0x154d70);
 	RankDataFillHook::InstallAtOffset(0x154f44);

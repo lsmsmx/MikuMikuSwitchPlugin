@@ -1,4 +1,5 @@
 #include "StateSwitcher.hpp"
+#include "OpdHelperUi.hpp"
 #include "../DebugMode.hpp"
 #include "imgui/imgui.h"
 #include <cstddef>
@@ -101,6 +102,9 @@ void Draw() {
                     static_cast<DebugMode::GameState>(allScenes[i].st),
                     static_cast<DebugMode::GameSubState>(allScenes[i].sub)
                 );
+                if (allScenes[i].st == 3 && allScenes[i].sub == 23) {
+                    OpdHelperUi::Open();
+                }
             }
         }
 

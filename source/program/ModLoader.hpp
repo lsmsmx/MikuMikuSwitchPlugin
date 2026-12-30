@@ -316,6 +316,16 @@ struct libcxx_map {
 
 static_assert(sizeof(libcxx_map<int, int>) == 24, "libcxx_map size must be exactly 24 bytes");
 
+template <typename Key, typename Value>
+struct ScopedLibcxxMap : public libcxx_map<Key, Value> {
+    ScopedLibcxxMap() = default;
+    ScopedLibcxxMap(const ScopedLibcxxMap&) = delete;
+    ScopedLibcxxMap& operator=(const ScopedLibcxxMap&) = delete;
+    ~ScopedLibcxxMap() { this->clear(); }
+};
+
+static_assert(sizeof(ScopedLibcxxMap<int, int>) == 24, "ScopedLibcxxMap size must be exactly 24 bytes");
+
 class ModLoader {
 public:
     static std::vector<std::string> modDirectoryPaths;

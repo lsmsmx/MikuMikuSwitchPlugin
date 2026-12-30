@@ -9,7 +9,7 @@
 #include "FpsOverlay.hpp"
 #include "DimOverlay.hpp"
 #include "VolumeOverlay.hpp"
-#include "MotionPlayerUi.hpp"
+#include "CharaScale.hpp"
 
 namespace ImGui {
     extern bool g_imguiHasFocus;
@@ -83,9 +83,9 @@ void Draw() {
 
         DrawOverlayToggleButton(FpsOverlay::g_showWindow ? "Close FPS" : "Open FPS", FpsOverlay::g_showWindow, btnW, btnH);
         ImGui::SameLine();
-        DrawOverlayToggleButton(MemoryScannerUi::g_showWindow ? "Close BSS Gaps" : "Open BSS Gaps", MemoryScannerUi::g_showWindow, btnW, btnH);
+        DrawOverlayToggleButton(MemoryScannerUi::g_showWindow ? "Close Free RAMs" : "Open Free RAM", MemoryScannerUi::g_showWindow, btnW, btnH);
 
-        DrawOverlayToggleButton(MotionPlayerUi::g_showUltimatePlayer ? "Close Motion Player" : "Open Motion Player", MotionPlayerUi::g_showUltimatePlayer, totalAvailW, btnH);
+        DrawOverlayToggleButton(CharaScaleUi::g_showWindow ? "Close Chara Scaler" : "Open Chara Scaler", CharaScaleUi::g_showWindow, totalAvailW, btnH);
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -96,7 +96,8 @@ void Draw() {
         ImGui::BulletText("Volume Booster: Hold L3 + R3 + R");
         ImGui::BulletText("Dim Screen (Darkness): Hold L3 + R3 + L");
         ImGui::BulletText("FPS Counter: Hold L3 + R3 + Plus");
-        ImGui::BulletText("BSS Gaps Memory Scanner: Hold L3 + R3 + ZL");
+        ImGui::BulletText("Free RAM Scanner: Hold L3 + R3 + ZL");
+        ImGui::BulletText("Chara Scaler: Hold L3 + R3 + L + R");
         ImGui::BulletText("Input Display: Hold L3 + R3 (Toggle) / F10");
         ImGui::BulletText("Main Debug Menu: Hold Plus + Minus (0.8s)");
     }

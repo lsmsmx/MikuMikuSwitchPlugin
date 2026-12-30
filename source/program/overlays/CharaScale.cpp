@@ -1,6 +1,7 @@
 #include "CharaScale.hpp"
 #include "imgui/imgui_nvn.h"
 #include <lib.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -16,6 +17,7 @@ namespace CharaScaleUi {
     static float s_targetScale[kMaxPerformers]     = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     static bool  s_hasOrigScale[kMaxPerformers]    = {};
     static float s_origScale[kMaxPerformers]       = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    static float s_activeMaxScale                  = 1.0f;
 
     // Shadow offsets (verified from Shadow::init_members)
     static constexpr uintptr_t kOffShadowRange = 0x234;
@@ -70,10 +72,45 @@ namespace CharaScaleUi {
         }
     };
 
+    // -------------------------------------------------------------------------
+    // SSS fix: compensate sss_inverse_scale (+0x60) & sss_strength (+0x64)
+    // directly in sss_data::pre_proc (0x626740), feeding both apply_filter
+    // and RenderMachine (FUN_00626af0 -> FUN_004e7600).
+    // -------------------------------------------------------------------------
+    static float CalcSssStrength(float invScale) {
+        if (invScale < 0.145f) {
+            return std::max(invScale - 0.02f, 0.0f) * 8.0f * 0.6f;
+        }
+        return 0.6f;
+    }
+
+    HOOK_DEFINE_TRAMPOLINE(SssPreProcHook) {
+        static void Callback(uintptr_t sssData, uintptr_t camData) {
+            Orig(sssData, camData);
+
+            if (!sssData || s_activeMaxScale <= 1.0f)
+                return;
+
+            uintptr_t extra = *reinterpret_cast<uintptr_t*>(sssData + 0x118);
+            if (!extra)
+                return;
+
+            float& invScale = *reinterpret_cast<float*>(extra + 0x60);
+            float& strength = *reinterpret_cast<float*>(extra + 0x64);
+
+            if (invScale > 0.0f) {
+                const float newInvScale = std::clamp(invScale * s_activeMaxScale, 0.0f, 4.0f);
+                invScale = newInvScale;
+                strength = CalcSssStrength(newInvScale);
+            }
+        }
+    };
+
     void InstallHooks() {
         static bool s_installed = false;
         if (!s_installed) {
             SetSkinningDataHook::InstallAtOffset(0x4e7160);
+            SssPreProcHook::InstallAtOffset(0x626740);
             s_installed = true;
         }
     }
@@ -226,6 +263,7 @@ namespace CharaScaleUi {
             }
         }
 
+        s_activeMaxScale = maxScale;
         UpdateShadowParams(maxScale);
     }
 

@@ -9721,6 +9721,9 @@ static bool CustomizeBgDestroyTask (u64 task) {
         aet::Stop(&s_custBgId);
         /* WriteLog("[CUST] bg stopped\n") */;
     }
+    if (s_bgId != 0) {
+        aet::Stop(&s_bgId);
+    }
     // Take the chara badges / row plates down HERE, while the scene is still
     // alive, so their ids are zeroed by aet::Stop.  Without this they survive the
     // teardown with non-zero ids; the next ChangeSubGameStateHook calls
@@ -9790,6 +9793,9 @@ void onLeave () {
     // Everything the chara badge made goes away -- really destroyed, the way the
     // eboot releases its handles (FUN_001724a0) on every transition.
     CharaStopAll ();
+    if (s_bgId != 0) {
+        aet::Stop(&s_bgId);
+    }
     s_charaSlot = -1;   // reset the chara badge slot counter for the next entry
     s_charaLastK = -1;
     s_charaDbgId = 0;
@@ -9852,6 +9858,7 @@ void onAddTask (void *task, const char *name) {
 
     if (strcmp (name, "CMN_MENU") == 0 || strcmp (name, "CS_MENU") == 0) {
         if (s_custBgId != 0) { aet::Stop(&s_custBgId); /* WriteLog("[CUST] bg stopped (menu task)\n") */; }
+        if (s_bgId != 0) aet::Stop(&s_bgId);
             // A menu task coming up is the customize screen going away for sure --
         // take the chara badge down here too, in case onLeave never ran.
         CharaStopAll ();

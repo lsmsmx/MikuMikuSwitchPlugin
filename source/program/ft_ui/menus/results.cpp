@@ -4,6 +4,8 @@
 #include <string>
 #include <algorithm>
 
+extern void result_stop_layers();
+
 namespace result {
 using namespace diva_ftui;
 
@@ -68,6 +70,12 @@ bool GameResultLoop(u64 task) {
         *(i32 *)(task + 0x68) = 8;
         *(i32 *)(task + 0x88) = 1;
     }
+    return false;
+}
+
+bool GameResultDestroy(u64 task) {
+    (void)task;
+    result_stop_layers();
     return false;
 }
 
@@ -273,7 +281,8 @@ void init() {
 
     {
         taskAddition gameResultAddition;
-        gameResultAddition.loop = GameResultLoop;
+        gameResultAddition.loop    = GameResultLoop;
+        gameResultAddition.destroy = GameResultDestroy;
         addTaskAddition("GameResultTask", gameResultAddition);
 
         taskAddition pvGameAddition;
