@@ -63,7 +63,9 @@ void SoundEffectManager::StartLongSE()
 	}
 
 	sound::PlaySoundEffect(QueueIndex, l_button_on.c_str(), 1.0f);
-	sound::PlaySoundEffect(SustainQueueIndex, l_button_on.c_str(), 1.0f);
+	if (l_button_on.find("button_l") != std::string::npos) {
+		sound::PlaySoundEffect(SustainQueueIndex, l_button_on.c_str(), 1.0f);
+	}
 
 	long_se_active = true;
 	long_se_start = now;

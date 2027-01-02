@@ -1741,19 +1741,180 @@ static uint8_t *ReadWholeFile(const char *path, size_t &len) {
     return buf;
 }
 
+// Caller must hold s_gpuMutex.
+// Streaming PNG -> NVN staging buffer directly (no large temporary allocations).
+// Supports 8-bit RGB (type 2) and RGBA (type 6), non-interlaced, filters 0..4.
+static bool DecodePngToStagingLocked(const uint8_t *file, size_t n, int w, int h) {
+    static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    if (n < 8 || memcmp(file, sig, 8) != 0) return false;
+
+    int width = 0, height = 0, colorType = 0, bitDepth = 0, interlace = 0;
+    size_t off = 8;
+    while (off + 12 <= n) {
+        const uint32_t len = ((uint32_t)file[off] << 24) | ((uint32_t)file[off + 1] << 16) |
+                             ((uint32_t)file[off + 2] << 8) | (uint32_t)file[off + 3];
+        if (off + 12 + len > n) break;
+        const char *type = reinterpret_cast<const char *>(file + off + 4);
+        const uint8_t *data = file + off + 8;
+        if (memcmp(type, "IHDR", 4) == 0 && len >= 13) {
+            width     = (int)(((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | data[3]);
+            height    = (int)(((uint32_t)data[4] << 24) | ((uint32_t)data[5] << 16) | ((uint32_t)data[6] << 8) | data[7]);
+            bitDepth  = data[8];
+            colorType = data[9];
+            interlace = data[12];
+            break;
+        }
+        off += 12 + len;
+    }
+
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
+        bitDepth != 8 || (colorType != 2 && colorType != 6) || interlace != 0) {
+        return false;
+    }
+
+    if (!EnsureStaging((size_t)w * (size_t)h * 4)) return false;
+    uint8_t *dst = reinterpret_cast<uint8_t *>(s_buf.Map());
+    if (dst == nullptr) return false;
+
+    const int bpp = (colorType == 6) ? 4 : 3;
+    const size_t stride = (size_t)width * (size_t)bpp;
+    const size_t rowRaw = stride + 1;
+
+    uint8_t *inRow   = (uint8_t *)malloc(rowRaw);
+    uint8_t *prevRow = (uint8_t *)malloc(stride);
+    uint8_t *curRow  = (uint8_t *)malloc(stride);
+    if (!inRow || !prevRow || !curRow) {
+        free(inRow); free(prevRow); free(curRow);
+        return false;
+    }
+
+    z_stream strm{};
+    if (inflateInit(&strm) != Z_OK) {
+        free(inRow); free(prevRow); free(curRow);
+        return false;
+    }
+
+    int y = 0;
+    size_t inPos = 0;
+    bool ok = true;
+    bool streamEnd = false;
+
+    off = 8;
+    while (off + 12 <= n && ok && y < height && !streamEnd) {
+        const uint32_t len = ((uint32_t)file[off] << 24) | ((uint32_t)file[off + 1] << 16) |
+                             ((uint32_t)file[off + 2] << 8) | (uint32_t)file[off + 3];
+        if (off + 12 + len > n) break;
+        const char *type = reinterpret_cast<const char *>(file + off + 4);
+        const uint8_t *data = file + off + 8;
+
+        if (memcmp(type, "IDAT", 4) == 0 && len > 0) {
+            strm.next_in  = const_cast<Bytef *>(data);
+            strm.avail_in = (uInt)len;
+
+            while (strm.avail_in > 0 && y < height && ok) {
+                const size_t need = rowRaw - inPos;
+                strm.next_out  = inRow + inPos;
+                strm.avail_out = (uInt)need;
+                const int rc = inflate(&strm, Z_NO_FLUSH);
+                const size_t got = need - (size_t)strm.avail_out;
+                inPos += got;
+
+                if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) {
+                    ok = false;
+                    break;
+                }
+
+                if (inPos == rowRaw) {
+                    const int f = inRow[0];
+                    if (f < 0 || f > 4) {
+                        ok = false;
+                        break;
+                    }
+                    const uint8_t *srcRow = inRow + 1;
+                    const uint8_t *prev   = (y > 0) ? prevRow : nullptr;
+                    for (size_t x = 0; x < stride; ++x) {
+                        const int a = (x >= (size_t)bpp) ? curRow[x - bpp] : 0;
+                        const int b = prev ? prev[x] : 0;
+                        const int c = (prev && x >= (size_t)bpp) ? prev[x - bpp] : 0;
+                        int v = srcRow[x];
+                        switch (f) {
+                            case 1: v += a; break;
+                            case 2: v += b; break;
+                            case 3: v += (a + b) >> 1; break;
+                            case 4: {
+                                const int pp = a + b - c;
+                                const int pa = pp > a ? pp - a : a - pp;
+                                const int pb = pp > b ? pp - b : b - pp;
+                                const int pc = pp > c ? pp - c : c - pp;
+                                v += (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+                                break;
+                            }
+                            default: break;
+                        }
+                        curRow[x] = (uint8_t)v;
+                    }
+
+                    // Write directly to all destination rows mapping to source row y (bottom-up for NVN).
+                    for (int dy = 0; dy < h; ++dy) {
+                        const int ty = (int)((long)(h - 1 - dy) * height / h);
+                        if (ty != y) continue;
+                        uint8_t *d = dst + (size_t)dy * (size_t)w * 4;
+                        for (int dx = 0; dx < w; ++dx) {
+                            const int sx = (int)((long)dx * width / w);
+                            const uint8_t *s = curRow + (size_t)sx * (size_t)bpp;
+                            d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255;
+                            d += 4;
+                        }
+                    }
+
+                    memcpy(prevRow, curRow, stride);
+                    inPos = 0;
+                    ++y;
+                }
+
+                if (rc == Z_STREAM_END) {
+                    streamEnd = true;
+                    break;
+                }
+            }
+        } else if (memcmp(type, "IEND", 4) == 0) {
+            break;
+        }
+        off += 12 + len;
+    }
+
+    inflateEnd(&strm);
+    free(inRow);
+    free(prevRow);
+    free(curRow);
+
+    return ok && (y == height);
+}
+
 // Loading-bg loader: dispatch on the extension (bmp / png / jpg).
 static bool UploadShotToTexture(const nvn::Texture *tex, const char *path, int w, int h) {
     const char *dot = strrchr(path, '.');
     const bool isPng = dot != nullptr && EqualsIgnoreCase(dot + 1, "png");
     const bool isJpg = dot != nullptr && (EqualsIgnoreCase(dot + 1, "jpg") || EqualsIgnoreCase(dot + 1, "jpeg"));
-    if (isPng || isJpg) {
+    if (isPng) {
+        size_t len = 0;
+        uint8_t *file = ReadWholeFile(path, len);
+        if (file == nullptr) return false;
+        bool up = false;
+        {
+            std::lock_guard<std::mutex> lock(s_gpuMutex);
+            up = DecodePngToStagingLocked(file, len, w, h) && UploadStagingTexLocked(tex, w, h);
+        }
+        free(file);
+        return up;
+    }
+    if (isJpg) {
         size_t len = 0;
         uint8_t *file = ReadWholeFile(path, len);
         if (file == nullptr) return false;
         int sw = 0, sh = 0;
         uint8_t *rgb = nullptr;
-        const bool dec = isPng ? DecodePng(file, len, sw, sh, &rgb)
-                               : DecodeJpg(file, len, sw, sh, &rgb);
+        const bool dec = DecodeJpg(file, len, sw, sh, &rgb);
         free(file);
         if (!dec) return false;
         bool up = false;
